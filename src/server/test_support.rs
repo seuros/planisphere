@@ -1,0 +1,52 @@
+use super::App;
+use crate::catalog::{Catalog, Live, Source};
+use crate::config::{BreakerConfig, DatabaseConfig};
+use crate::layers::Layer;
+
+pub fn catalog(layers: Vec<Layer>) -> Catalog {
+    Catalog {
+        generation: 1,
+        layers: layers.into_iter().map(|l| (l.id.clone(), l)).collect(),
+        ..Catalog::empty()
+    }
+}
+
+/// `App` with a lazy pool: deadpool never connects until a client is requested.
+pub fn app(layers: Vec<Layer>) -> App {
+    app_with(catalog(layers))
+}
+
+pub fn app_with(catalog: Catalog) -> App {
+    let database = DatabaseConfig {
+        url: "postgres://planisphere@127.0.0.1:1/unused".to_owned(),
+        pool_size: 1,
+        statement_timeout_ms: 0,
+        connect_attempts: 1,
+        breaker: BreakerConfig::default(),
+    };
+    App {
+        pool: crate::db::pool(&database).expect("lazy pool builds offline"),
+        catalog: Live::new(
+            catalog,
+            Source {
+                schemas: Vec::new(),
+                style_path: None,
+                auth: crate::config::AuthConfig::default(),
+                remotes: std::sync::Arc::default(),
+                function_schemas: Vec::new(),
+            },
+        ),
+        breaker: crate::db::breaker(&database),
+        stats: std::sync::Arc::default(),
+        events: crate::events::Hub::default(),
+        cache: crate::cache::TileCache::new(&crate::config::TilesConfig::default()),
+        timings: crate::metrics::LayerTimings::default(),
+        slow_tile: std::time::Duration::from_secs(1),
+        shutdown: tokio::sync::watch::Sender::new(false),
+        retry_after_secs: 1,
+        public_url: None,
+        cache_max_age_secs: 0,
+        wms: crate::config::WmsConfig::default(),
+        font: crate::render::text::LabelFont::bundled(),
+    }
+}

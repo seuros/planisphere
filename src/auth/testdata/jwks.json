@@ -1,0 +1,26 @@
+{
+  "keys": [
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "alg": "EdDSA",
+      "use": "sig",
+      "kid": "2026-09",
+      "x": "xziKJrJ5WKo1prpK4g5A3OPI4RonnUn2EdqHPkJ8Ow0"
+    },
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "alg": "EdDSA",
+      "use": "sig",
+      "kid": "2026-10",
+      "x": "TodmfUOsH_nG2lDHryOhhZjdIeiu0ALxkeCAKpjQuZI"
+    },
+    {
+      "kty": "oct",
+      "alg": "HS256",
+      "kid": "symmetric",
+      "k": "c2VjcmV0"
+    }
+  ]
+}

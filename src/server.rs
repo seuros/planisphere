@@ -1,0 +1,562 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use breaker_machines::{AsyncCircuitBreaker, CircuitError};
+use deadpool_postgres::Pool;
+use rama::Layer as _;
+use rama::bytes::Bytes;
+use rama::futures::async_stream::stream_fn;
+use rama::http::headers::util::Seconds;
+use rama::http::headers::{
+    CacheControl, ContentType, ETag, HeaderMapExt, Host, IfNoneMatch, RetryAfter,
+};
+use rama::http::layer::compression::CompressionLayer;
+use rama::http::layer::cors::CorsLayer;
+use rama::http::layer::error_handling::ErrorHandlerLayer;
+use rama::http::layer::timeout::TimeoutLayer;
+use rama::http::layer::trace::TraceLayer;
+use rama::http::service::web::Router;
+use rama::http::service::web::extract::{Path, Query, State, TypedHeader};
+use rama::http::service::web::response::{DatastarScript, Sse};
+use rama::http::service::web::response::{Headers, Html, IntoResponse, Json};
+use rama::http::sse::datastar::PatchElements;
+use rama::http::sse::server::{KeepAlive, KeepAliveStream};
+use rama::http::{HeaderMap, Response, StatusCode};
+use rama::rt::Executor;
+use rama::tcp::server::TcpListener;
+use rama::utils::str::NonEmptyStr;
+use rama_http_backend::server::HttpServer;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio_postgres::types::{Json as PgJson, ToSql, Type};
+
+use crate::auth::Claims;
+use crate::config::{McpConfig, WmsConfig};
+use crate::db::DbError;
+use crate::layers::{Layer, MAX_ZOOM, Signature};
+use crate::ogc;
+use crate::ratelimit::RateLimitLayer;
+use crate::status::{self, Stats};
+
+pub const MVT_MIME: &str = "application/vnd.mapbox-vector-tile";
+const PROBLEM_MIME: &str = "application/problem+json";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+const STATUS_TICK: Duration = Duration::from_secs(1);
+
+pub struct App {
+    pub pool: Pool,
+    pub catalog: crate::catalog::Live,
+    pub stats: Arc<Stats>,
+    pub cache: crate::cache::TileCache,
+    pub timings: crate::metrics::LayerTimings,
+    /// Tile queries slower than this are logged with their coordinates.
+    pub slow_tile: Duration,
+    pub events: crate::events::Hub,
+    /// Flips to `true` when shutdown starts, so long-lived SSE streams end promptly.
+    pub shutdown: watch::Sender<bool>,
+    pub breaker: AsyncCircuitBreaker,
+    /// `Retry-After` for 503s while the circuit is open.
+    pub retry_after_secs: u64,
+    pub public_url: Option<String>,
+    pub cache_max_age_secs: u32,
+    pub wms: WmsConfig,
+    /// Label font, loaded once at startup.
+    pub font: crate::render::text::LabelFont,
+}
+
+impl App {
+    /// Tile bytes through the cache and the circuit breaker. Database time is recorded
+    /// only for queries that actually ran (misses).
+    pub async fn tile(
+        &self,
+        layer: &Layer,
+        (z, x, y): (u8, u32, u32),
+        query: &BTreeMap<String, String>,
+        claims: Option<&Claims>,
+    ) -> Result<Bytes, AppError> {
+        let fetch = async {
+            let started = Instant::now();
+            let fetched =
+                self.breaker.call(|| fetch_tile(&self.pool, layer, z, x, y, query, claims)).await;
+            if !matches!(
+                fetched,
+                Err(CircuitError::Open { .. }
+                    | CircuitError::HalfOpenLimitReached { .. }
+                    | CircuitError::BulkheadFull { .. })
+            ) {
+                let elapsed = started.elapsed();
+                self.stats.record_db(elapsed);
+                self.timings.observe(&layer.id, elapsed);
+                if elapsed >= self.slow_tile {
+                    tracing::warn!(
+                        layer = layer.id,
+                        z,
+                        x,
+                        y,
+                        ms = elapsed.as_millis(),
+                        "slow tile query"
+                    );
+                }
+            }
+            fetched.map_err(|e| AppError::from_circuit(e, self.retry_after_secs))
+        };
+        self.cache.get_or_fetch(&layer.id, (z, x, y), query, claims, fetch).await
+    }
+
+    /// Count a tile request refused before it reached [`render_tile`].
+    pub fn rejected(&self, error: AppError) -> AppError {
+        Stats::bump(&self.stats.tiles_client_error);
+        error
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("unknown layer {0:?}")]
+    UnknownLayer(String),
+    #[error("unknown function {0:?}")]
+    UnknownFunction(String),
+    #[error("{0}")]
+    FunctionFailed(String),
+    #[error("unknown tile matrix set {0:?}")]
+    UnknownTileMatrixSet(String),
+    #[error("unknown query parameter {0:?}")]
+    UnknownParam(String),
+    #[error("unsupported value {value:?} for parameter {param:?}")]
+    BadParamValue { param: &'static str, value: String },
+    #[error("tile {z}/{x}/{y} is outside the tile matrix")]
+    OutOfMatrix { z: u8, x: u32, y: u32 },
+    #[error("zoom {z} is outside layer range {min}..={max}")]
+    OutOfZoom { z: u8, min: u8, max: u8 },
+    #[error(transparent)]
+    Render(crate::render::PlanError),
+    #[error("internal error: {0}")]
+    Internal(String),
+    #[error(transparent)]
+    Unauthorized(crate::auth::AuthError),
+    #[error("rate limit exceeded")]
+    RateLimited { retry_after_secs: f64 },
+    #[error("database unavailable: {reason}")]
+    Unavailable { reason: &'static str, retry_after_secs: u64 },
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+impl AppError {
+    /// For requests that shared one failed fetch (cache coalescing): same status, same message.
+    pub fn duplicate(&self) -> Self {
+        match self {
+            Self::Unavailable { reason, retry_after_secs } => {
+                Self::Unavailable { reason, retry_after_secs: *retry_after_secs }
+            }
+            other => Self::Internal(other.to_string()),
+        }
+    }
+
+    pub fn from_circuit(error: CircuitError<DbError>, retry_after_secs: u64) -> Self {
+        let reason = match error {
+            CircuitError::Execution(e) => return Self::Db(e),
+            CircuitError::Open { .. } | CircuitError::HalfOpenLimitReached { .. } => "circuit open",
+            CircuitError::BulkheadFull { .. } => "too many concurrent tile queries",
+            CircuitError::Storage(_) => "circuit state unavailable",
+        };
+        Self::Unavailable { reason, retry_after_secs }
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            Self::UnknownLayer(_)
+            | Self::UnknownFunction(_)
+            | Self::UnknownTileMatrixSet(_)
+            | Self::OutOfMatrix { .. }
+            | Self::OutOfZoom { .. } => StatusCode::NOT_FOUND,
+            Self::UnknownParam(_)
+            | Self::BadParamValue { .. }
+            | Self::Render(_)
+            | Self::FunctionFailed(_) => StatusCode::BAD_REQUEST,
+            Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::Db(DbError::Acquire(_)) | Self::Unavailable { .. } => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            Self::Db(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        // Circuit rejections are expected during an outage; the breaker logs state changes.
+        if status.is_server_error() && !matches!(self, Self::Unavailable { .. }) {
+            tracing::error!(error = ?self, "request failed");
+        }
+        // RFC 7807 fields (OGC API Common) plus `code`/`description` (OGC API Features).
+        let title = status.canonical_reason().unwrap_or("error");
+        let detail = self.to_string();
+        let body = json!({
+            "type": "about:blank",
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+            "code": title,
+            "description": detail,
+        });
+        let mime = ContentType::new(PROBLEM_MIME.parse().expect("static mime"));
+        let mut response = (status, Headers((mime,)), body.to_string()).into_response();
+        let retry_after = match self {
+            Self::Unavailable { retry_after_secs, .. } => Some(retry_after_secs),
+            Self::RateLimited { retry_after_secs } => Some(ceil_secs(retry_after_secs)),
+            _ => None,
+        };
+        if let Self::Unauthorized(error) = &self {
+            let challenge = match error {
+                crate::auth::AuthError::Missing => r#"Bearer realm="planisphere""#,
+                crate::auth::AuthError::Invalid(_) => {
+                    r#"Bearer realm="planisphere", error="invalid_token""#
+                }
+            };
+            response
+                .headers_mut()
+                .insert("www-authenticate", challenge.parse().expect("static header"));
+        }
+        if let Some(secs) = retry_after {
+            response.headers_mut().typed_insert(RetryAfter::delay(Seconds::new(secs)));
+        }
+        response
+    }
+}
+
+/// `Retry-After` is whole seconds; round up so clients never retry too early.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to [1, 3600]")]
+const fn ceil_secs(secs: f64) -> u64 {
+    secs.ceil().clamp(1.0, 3600.0) as u64
+}
+
+pub async fn serve(
+    app: App,
+    listen: SocketAddr,
+    rate_limit: Option<RateLimitLayer>,
+    mcp: Option<&McpConfig>,
+    listener: crate::db::Listener,
+) -> anyhow::Result<()> {
+    let app = Arc::new(app);
+    let mcp = mcp.map(|config| crate::mcp::service(app.clone(), config, listen)).transpose()?;
+    let router = Router::new_with_state(app.clone())
+        .with_get("/health", async || Json(json!({ "status": "ok" })))
+        .with_get("/ready", ready)
+        .with_get("/viewer", Html(include_str!("viewer.html")))
+        .with_get("/wms", crate::wms::handle)
+        .with_get("/status", Html(include_str!("status.html")))
+        .with_get("/status/stream", status_stream)
+        .with_get("/events", crate::events::stream)
+        .with_get("/metrics", crate::metrics::handle)
+        .with_get("/functions", crate::functions::list)
+        .with_get("/functions/{name}", crate::functions::get)
+        .with_post("/functions/{name}", crate::functions::post)
+        .with_get("/assets/datastar.js", DatastarScript::default())
+        .with_get("/tiles", list_layers)
+        .with_get("/tiles/{layer}.json", tilejson)
+        .with_get("/tiles/{layer}/{z}/{x}/{y}.mvt", tile)
+        .with_get("/", ogc::landing)
+        .with_get("/api", ogc::api)
+        .with_get("/conformance", ogc::conformance)
+        .with_get("/tileMatrixSets", ogc::tile_matrix_sets)
+        .with_get("/tileMatrixSets/{tms}", ogc::tile_matrix_set)
+        .with_get("/collections", ogc::collections)
+        .with_get("/collections/{collection}", ogc::collection)
+        .with_get("/collections/{collection}/tiles", ogc::tilesets)
+        .with_get("/collections/{collection}/tiles/{tms}", ogc::tileset)
+        .with_get("/collections/{collection}/tiles/{tms}/{tm}/{row}/{col}", ogc::tile);
+    let router = match mcp {
+        Some(mcp) => {
+            tracing::info!("MCP endpoint at /mcp");
+            router
+                .with_post("/mcp", mcp.clone())
+                .with_get("/mcp", mcp.clone())
+                .with_delete("/mcp", mcp)
+        }
+        None => router,
+    };
+
+    let service = Arc::new(
+        (
+            TraceLayer::new_for_http(),
+            CorsLayer::permissive(),
+            CompressionLayer::new(),
+            TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, REQUEST_TIMEOUT),
+            rate_limit,
+            ErrorHandlerLayer::new(),
+        )
+            .into_layer(router),
+    );
+
+    let graceful = rama::graceful::Shutdown::default();
+    let signal_app = app.clone();
+    graceful.spawn_task_fn(async move |guard| {
+        guard.cancelled().await;
+        signal_app.shutdown.send_replace(true);
+    });
+    crate::reload::spawn(&app, listener, &graceful.guard());
+    let exec = Executor::graceful(graceful.guard());
+    let listener = TcpListener::bind_address(listen, exec.clone())
+        .await
+        .map_err(|e| anyhow::anyhow!("binding {listen}: {e}"))?;
+    tracing::info!(%listen, "listening");
+    graceful.spawn_task(listener.serve(HttpServer::auto(exec).service(service)));
+
+    graceful.shutdown_with_limit(SHUTDOWN_GRACE).await?;
+    tracing::info!("shut down");
+    Ok(())
+}
+
+/// Datastar SSE: re-render the `#status` element every tick until shutdown.
+async fn status_stream(State(app): State<Arc<App>>) -> impl IntoResponse {
+    let mut shutdown = app.shutdown.subscribe();
+    Sse::new(KeepAliveStream::new(
+        KeepAlive::new(),
+        stream_fn(move |mut yielder| async move {
+            let mut tick = tokio::time::interval(STATUS_TICK);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = shutdown.wait_for(|down| *down) => break,
+                }
+                app.cache.settle().await;
+                let html = status::render(&status::snapshot(&app));
+                let event =
+                    NonEmptyStr::try_from(html).map_err(rama::error::BoxError::from).and_then(
+                        |html| PatchElements::new(html).try_into_sse_event().map_err(Into::into),
+                    );
+                yielder.yield_item(event).await;
+            }
+        }),
+    ))
+}
+
+/// Readiness: 503 while the database circuit is open, so load balancers drain this instance.
+async fn ready(State(app): State<Arc<App>>) -> Response {
+    let circuit = app.breaker.state_name();
+    let status =
+        if app.breaker.is_open() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
+    (status, Json(json!({ "database_circuit": circuit }))).into_response()
+}
+
+async fn list_layers(State(app): State<Arc<App>>, host: Option<TypedHeader<Host>>) -> Json<Value> {
+    let base = base_url(&app, host.as_ref());
+    let catalog = app.catalog.snapshot();
+    let layers: Vec<Value> = catalog
+        .layers
+        .values()
+        .map(|layer| {
+            json!({
+                "id": layer.id,
+                "description": layer.meta.description,
+                "minzoom": layer.meta.minzoom,
+                "maxzoom": layer.meta.maxzoom,
+                "crs": layer.meta.crs,
+                "tilejson": format!("{base}/tiles/{}.json", layer.id),
+            })
+        })
+        .collect();
+    Json(json!({ "layers": layers }))
+}
+
+#[derive(Debug, Deserialize)]
+struct LayerPath {
+    layer: String,
+}
+
+async fn tilejson(
+    State(app): State<Arc<App>>,
+    Path(LayerPath { layer }): Path<LayerPath>,
+    host: Option<TypedHeader<Host>>,
+) -> Response {
+    match app.catalog.snapshot().layer(&layer) {
+        Ok(found) => Json(tilejson_doc(found, &base_url(&app, host.as_ref()))).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TilePath {
+    layer: String,
+    z: u8,
+    x: u32,
+    y: u32,
+}
+
+async fn tile(
+    State(app): State<Arc<App>>,
+    Path(path): Path<TilePath>,
+    Query(query): Query<BTreeMap<String, String>>,
+    if_none_match: Option<TypedHeader<IfNoneMatch>>,
+    headers: HeaderMap,
+) -> Response {
+    let TilePath { layer, z, x, y } = path;
+    let catalog = app.catalog.snapshot();
+    let authorized =
+        catalog.layer(&layer).and_then(|l| Ok((l, catalog.authorize(&headers, l.meta.public)?)));
+    let result = match authorized {
+        Ok((layer, claims)) => {
+            render_tile(&app, layer, (z, x, y), &query, if_none_match, claims.as_ref()).await
+        }
+        Err(error) => Err(app.rejected(error)),
+    };
+    result.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// Render a tile and record its outcome in [`Stats`].
+pub async fn render_tile(
+    app: &App,
+    layer: &Layer,
+    zxy: (u8, u32, u32),
+    query: &BTreeMap<String, String>,
+    if_none_match: Option<TypedHeader<IfNoneMatch>>,
+    claims: Option<&Claims>,
+) -> Result<Response, AppError> {
+    let result = render_tile_inner(app, layer, zxy, query, if_none_match, claims).await;
+    let stats = &app.stats;
+    let counter = match &result {
+        Ok(r) if r.status() == StatusCode::NO_CONTENT => &stats.tiles_empty,
+        Ok(r) if r.status() == StatusCode::NOT_MODIFIED => &stats.tiles_not_modified,
+        Ok(_) => &stats.tiles_ok,
+        Err(AppError::Unavailable { .. }) => &stats.circuit_rejected,
+        Err(AppError::Db(_) | AppError::Internal(_)) => &stats.tiles_server_error,
+        Err(_) => &stats.tiles_client_error,
+    };
+    Stats::bump(counter);
+    result
+}
+
+async fn render_tile_inner(
+    app: &App,
+    layer: &Layer,
+    (z, x, y): (u8, u32, u32),
+    query: &BTreeMap<String, String>,
+    if_none_match: Option<TypedHeader<IfNoneMatch>>,
+    claims: Option<&Claims>,
+) -> Result<Response, AppError> {
+    check_tile(layer, z, x, y)?;
+
+    let body = app.tile(layer, (z, x, y), query, claims).await?;
+    let cache = cache_control(app, claims);
+    if body.is_empty() {
+        return Ok(vary(claims, (StatusCode::NO_CONTENT, Headers((cache,))).into_response()));
+    }
+
+    let etag: ETag = format!("\"{:016x}\"", xxhash_rust::xxh3::xxh3_64(&body))
+        .parse()
+        .expect("hex digest is a valid entity tag");
+    if let Some(TypedHeader(inm)) = if_none_match
+        && !inm.precondition_passes(&etag)
+    {
+        return Ok(vary(
+            claims,
+            (StatusCode::NOT_MODIFIED, Headers((etag, cache))).into_response(),
+        ));
+    }
+    let mime = ContentType::new(MVT_MIME.parse().expect("static mime"));
+    Ok(vary(claims, (Headers((mime, cache, etag)), body).into_response()))
+}
+
+/// Per-caller responses must never be stored by shared caches (CDNs, proxies).
+pub fn cache_control(app: &App, claims: Option<&Claims>) -> CacheControl {
+    let cache = CacheControl::new().with_max_age_seconds(u64::from(app.cache_max_age_secs));
+    if claims.is_some() { cache.with_private() } else { cache.with_public() }
+}
+
+pub fn vary(claims: Option<&Claims>, mut response: Response) -> Response {
+    if claims.is_some() {
+        response.headers_mut().insert("vary", "authorization".parse().expect("static header"));
+    }
+    response
+}
+
+pub fn check_tile(layer: &Layer, z: u8, x: u32, y: u32) -> Result<(), AppError> {
+    let side = 1u64 << z.min(MAX_ZOOM);
+    (z <= MAX_ZOOM && u64::from(x) < side && u64::from(y) < side).ok_or(AppError::OutOfMatrix {
+        z,
+        x,
+        y,
+    })?;
+    (layer.meta.minzoom..=layer.meta.maxzoom).contains(&z).ok_or(AppError::OutOfZoom {
+        z,
+        min: layer.meta.minzoom,
+        max: layer.meta.maxzoom,
+    })
+}
+
+pub async fn fetch_tile(
+    pool: &Pool,
+    layer: &Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    query: &BTreeMap<String, String>,
+    claims: Option<&Claims>,
+) -> Result<Bytes, DbError> {
+    let mut client = pool.get().await.map_err(DbError::Acquire)?;
+    // x, y < 2^30 so they fit in int4; validated by `check_tile`.
+    let (z, x, y) = (i32::from(z), x.cast_signed(), y.cast_signed());
+    let query = PgJson(query);
+    // Unnamed statements: every call gets a custom plan, so z0 and z18 never share one.
+    let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
+        vec![(&z, Type::INT4), (&x, Type::INT4), (&y, Type::INT4)];
+    if layer.signature != Signature::Xyz {
+        params.push((&query, Type::JSON));
+    }
+    let row = match claims {
+        None => client.query_typed(&layer.sql, &params).await.map_err(DbError::Query)?,
+        Some(claims) => {
+            // Transaction-local: the claims vanish at COMMIT, before the connection is reused.
+            let tx = client.transaction().await.map_err(DbError::Query)?;
+            tx.execute("SELECT set_config('request.jwt.claims', $1, true)", &[&&*claims.json])
+                .await
+                .map_err(DbError::Query)?;
+            let row = tx.query_typed(&layer.sql, &params).await.map_err(DbError::Query)?;
+            tx.commit().await.map_err(DbError::Query)?;
+            row
+        }
+    };
+    let bytes: Option<Vec<u8>> = row.first().and_then(|r| r.get(0));
+    Ok(bytes.map(Bytes::from).unwrap_or_default())
+}
+
+pub fn base_url(app: &App, host: Option<&TypedHeader<Host>>) -> String {
+    match (&app.public_url, host) {
+        (Some(url), _) => url.trim_end_matches('/').to_owned(),
+        (None, Some(TypedHeader(Host(host)))) => format!("http://{host}"),
+        (None, None) => String::new(),
+    }
+}
+
+fn tilejson_doc(layer: &Layer, base: &str) -> Value {
+    let meta = &layer.meta;
+    let vector_layers = if meta.vector_layers.is_empty() {
+        // Convention: ST_AsMVT(..., '<function name>'). Override via the COMMENT JSON.
+        vec![json!({ "id": layer.id, "fields": {} })]
+    } else {
+        meta.vector_layers.clone()
+    };
+    let mut doc = json!({
+        "tilejson": "3.0.0",
+        "name": layer.meta.title(&layer.id),
+        "tiles": [format!("{base}/tiles/{}/{{z}}/{{x}}/{{y}}.mvt", layer.id)],
+        "minzoom": meta.minzoom,
+        "maxzoom": meta.maxzoom,
+        "bounds": meta.bounds,
+        "vector_layers": vector_layers,
+    });
+    for (key, value) in [("description", &meta.description), ("attribution", &meta.attribution)] {
+        if let Some(value) = value {
+            doc[key] = json!(value);
+        }
+    }
+    doc
+}
+
+#[cfg(test)]
+pub mod test_support;
+#[cfg(test)]
+mod tests;

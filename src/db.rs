@@ -1,0 +1,207 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use breaker_machines::{AsyncCircuitBreaker, PredicateClassifier};
+use chrono_machines::{AsyncRetryable, ExponentialBackoff};
+use deadpool_postgres::{
+    Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
+};
+use tokio_postgres::NoTls;
+
+use crate::config::DatabaseConfig;
+
+pub mod tls;
+
+const MIN_SERVER_VERSION_NUM: i32 = 180_000;
+const MIN_POSTGIS: (u32, u32) = (3, 6);
+const POOL_WAIT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database TLS settings")]
+    Tls(#[from] tls::TlsError),
+    #[error("building connection pool")]
+    Pool(#[source] deadpool_postgres::BuildError),
+    #[error("acquiring a database connection")]
+    Acquire(#[source] deadpool_postgres::PoolError),
+    #[error("PostGIS is not installed in this database (CREATE EXTENSION postgis)")]
+    NoPostgis,
+    #[error("database query failed")]
+    Query(#[source] tokio_postgres::Error),
+    #[error("PostgreSQL 18+ required, server reports {0}")]
+    PostgresTooOld(i32),
+    #[error("PostGIS 3.6+ required, database has {0}")]
+    PostgisTooOld(String),
+}
+
+/// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS.
+#[derive(Clone)]
+pub struct Listener {
+    pub config: tokio_postgres::Config,
+    pub tls: Option<tokio_postgres_rustls::MakeRustlsConnect>,
+}
+
+pub fn listener(config: &DatabaseConfig) -> Result<Listener, DbError> {
+    let (mut pg, settings) = tls::parse(&config.url)?;
+    pg.application_name("planisphere-listener").connect_timeout(CONNECT_TIMEOUT);
+    Ok(Listener { config: pg, tls: tls::connector(&settings)? })
+}
+
+pub fn pool(config: &DatabaseConfig) -> Result<Pool, DbError> {
+    let (mut pg, settings) = tls::parse(&config.url)?;
+    pg.application_name("planisphere");
+    if config.statement_timeout_ms > 0 {
+        pg.options(format!("-c statement_timeout={}", config.statement_timeout_ms));
+    }
+    let recycling = ManagerConfig { recycling_method: RecyclingMethod::Fast };
+    let manager = match tls::connector(&settings)? {
+        Some(rustls) => Manager::from_config(pg, rustls, recycling),
+        None => Manager::from_config(pg, NoTls, recycling),
+    };
+    Pool::builder(manager)
+        .max_size(config.pool_size)
+        .runtime(Runtime::Tokio1)
+        .wait_timeout(Some(POOL_WAIT))
+        .create_timeout(Some(CONNECT_TIMEOUT))
+        .build()
+        .map_err(DbError::Pool)
+}
+
+/// Breaker around tile queries. Trips only on database-health failures; see [`trips_breaker`].
+pub fn breaker(config: &DatabaseConfig) -> AsyncCircuitBreaker {
+    let breaker = &config.breaker;
+    let max_concurrency = match breaker.max_concurrency {
+        0 => config.pool_size.saturating_mul(4),
+        n => n,
+    };
+    AsyncCircuitBreaker::builder("postgis")
+        .failure_threshold(breaker.failure_threshold)
+        .failure_window_secs(breaker.window_secs)
+        .half_open_timeout_secs(f64::from(breaker.open_secs))
+        .max_concurrency(max_concurrency)
+        .jitter_factor(0.1)
+        .failure_classifier(Arc::new(PredicateClassifier::new(|ctx| {
+            // Unknown error types are unexpected here; count them rather than hide them.
+            ctx.error.downcast_ref::<DbError>().is_none_or(trips_breaker)
+        })))
+        .on_open(|name| tracing::warn!(circuit = name, "circuit opened: database unhealthy"))
+        .on_half_open(|name| tracing::info!(circuit = name, "circuit half-open: probing database"))
+        .on_close(|name| tracing::info!(circuit = name, "circuit closed: database healthy"))
+        .build_async()
+}
+
+/// Does this error say the database (not the query) is unhealthy?
+pub fn trips_breaker(error: &DbError) -> bool {
+    match error {
+        DbError::Acquire(PoolError::Backend(e)) | DbError::Query(e) => {
+            e.code().is_none_or(|code| sqlstate_trips(code.code()))
+        }
+        // Pool saturation is load, not ill health: the bulkhead handles it.
+        DbError::Acquire(PoolError::Timeout(TimeoutType::Wait))
+        | DbError::Tls(_)
+        | DbError::Pool(_)
+        | DbError::NoPostgis
+        | DbError::PostgresTooOld(_)
+        | DbError::PostgisTooOld(_) => false,
+        DbError::Acquire(_) => true,
+    }
+}
+
+/// SQLSTATEs that mean the server is unavailable. Everything else (timeouts via `57014`,
+/// data errors `22`, missing objects `42`) is the query's fault and must not open the circuit.
+fn sqlstate_trips(code: &str) -> bool {
+    code.starts_with("08") // connection exception
+        || code.starts_with("53") // insufficient resources
+        || code.starts_with("58") // system error (I/O)
+        || matches!(code, "57P01" | "57P02" | "57P03") // admin/crash shutdown, cannot connect now
+}
+
+/// [`probe`] with exponential backoff on connection failures, for `serve` startup where the
+/// database may still be booting. Version and extension errors fail immediately.
+pub async fn probe_with_retry(pool: &Pool, attempts: u8) -> Result<String, DbError> {
+    let backoff = ExponentialBackoff::new()
+        .base_delay_ms(250)
+        .multiplier(2.0)
+        .max_delay_ms(5_000)
+        .max_attempts(attempts);
+    (|| probe(pool))
+        .retry_async(backoff)
+        .when(|error: &DbError| matches!(error, DbError::Acquire(_)))
+        .notify(|ctx| tracing::warn!(attempt = ctx.attempt, "database not ready, retrying"))
+        .call_async(|ms| tokio::time::sleep(Duration::from_millis(ms)))
+        .await
+        .map(chrono_machines::RetryOutcome::into_inner)
+        .map_err(chrono_machines::RetryError::into_cause)
+}
+
+/// How planisphere's database role relates to row-level security.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Privileges {
+    pub role: String,
+    pub superuser: bool,
+    pub bypass_rls: bool,
+    /// RLS tables this role owns without `FORCE ROW LEVEL SECURITY`: policies skip it there.
+    pub owned_unforced: Vec<String>,
+}
+
+impl Privileges {
+    /// Row-level security cannot apply to this role at all.
+    pub const fn bypasses_rls(&self) -> bool {
+        self.superuser || self.bypass_rls
+    }
+}
+
+const PRIVILEGES_SQL: &str = "\
+SELECT current_user::text, r.rolsuper, r.rolbypassrls, \
+       array(SELECT c.oid::regclass::text FROM pg_class c \
+             WHERE c.relrowsecurity AND NOT c.relforcerowsecurity \
+               AND pg_has_role(current_user, c.relowner, 'USAGE') ORDER BY 1) \
+FROM pg_roles r WHERE r.rolname = current_user";
+
+pub async fn privileges(pool: &Pool) -> Result<Privileges, DbError> {
+    let client = pool.get().await.map_err(DbError::Acquire)?;
+    let row = client.query_one(PRIVILEGES_SQL, &[]).await.map_err(DbError::Query)?;
+    Ok(Privileges {
+        role: row.get(0),
+        superuser: row.get(1),
+        bypass_rls: row.get(2),
+        owned_unforced: row.get(3),
+    })
+}
+
+/// Return the `PostGIS` version. Planisphere refuses to run without PostgreSQL 18 and `PostGIS` 3.6.
+pub async fn probe(pool: &Pool) -> Result<String, DbError> {
+    let client = pool.get().await.map_err(DbError::Acquire)?;
+    let row = client
+        .query_one(
+            "SELECT current_setting('server_version_num')::int, \
+             (SELECT extversion FROM pg_extension WHERE extname = 'postgis')",
+            &[],
+        )
+        .await
+        .map_err(DbError::Query)?;
+
+    let postgis: Option<String> = row.get(1);
+    check_versions(row.get(0), postgis.as_deref())
+}
+
+fn check_versions(server_version_num: i32, postgis: Option<&str>) -> Result<String, DbError> {
+    (server_version_num >= MIN_SERVER_VERSION_NUM)
+        .ok_or(DbError::PostgresTooOld(server_version_num))?;
+    let postgis = postgis.ok_or(DbError::NoPostgis)?;
+    (parse_major_minor(postgis).is_some_and(|v| v >= MIN_POSTGIS))
+        .ok_or_else(|| DbError::PostgisTooOld(postgis.to_owned()))?;
+    Ok(postgis.to_owned())
+}
+
+/// `3.6.1` / `3.7.0rc2` / `3.6.0dev` -> `(3, 6)`.
+fn parse_major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.chars().take_while(char::is_ascii_digit).collect::<String>();
+    Some((major, minor.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests;

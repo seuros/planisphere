@@ -1,0 +1,41 @@
+# Demo stack: PostGIS with sample data + planisphere on http://127.0.0.1:8080
+#   docker compose up --build
+# Dev database only (run planisphere with cargo against it):
+#   docker compose up -d postgis
+# Credentials are dev-only placeholders. Fixtures load on a fresh volume only.
+services:
+  postgis:
+    image: ghcr.io/seuros/postgis-with-extensions:18
+    environment:
+      POSTGRES_USER: planisphere
+      POSTGRES_PASSWORD: planisphere
+      POSTGRES_DB: gis
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./sql/planisphere-auth.sql:/docker-entrypoint-initdb.d/05-planisphere-auth.sql:ro
+      - ./sql/planisphere-changes.sql:/docker-entrypoint-initdb.d/06-planisphere-changes.sql:ro
+      - ./dev/fixtures.sql:/docker-entrypoint-initdb.d/10-fixtures.sql:ro
+      - ./sql/planisphere-reload.sql:/docker-entrypoint-initdb.d/20-planisphere-reload.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "planisphere", "-d", "gis"]
+      interval: 2s
+      retries: 30
+
+  planisphere:
+    build: .
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      PLANISPHERE_DATABASE_URL: postgres://planisphere:planisphere@postgis/gis
+      RUST_LOG: info
+    volumes:
+      - ./dev/planisphere.docker.toml:/etc/planisphere/planisphere.toml:ro
+      - ./dev/style.json:/etc/planisphere/style.json:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  pgdata:
