@@ -1,0 +1,17 @@
+# Config for the compose demo. The database URL comes from $PLANISPHERE_DATABASE_URL.
+listen = "0.0.0.0:8080"
+
+[database]
+url = "postgres://overridden-by-env"
+pool_size = 8
+
+[tiles]
+schemas = ["tiles"]
+
+[wms]
+style = "style.json"   # resolved next to this file
+
+# A non-loopback listener needs a bearer token for /mcp; the demo leaves MCP off.
+# Enable it with `enabled = true` and PLANISPHERE_MCP_TOKEN in the environment.
+[mcp]
+enabled = false

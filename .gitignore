@@ -1,0 +1,8 @@
+/target
+/planisphere.toml
+/docs/
+/dev/keys/
+/pkg/
+/libexec/
+/.bundle/
+Gemfile.lock

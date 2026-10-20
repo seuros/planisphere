@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>planisphere · status</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script type="module" src="/assets/datastar.js"></script>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; background: #f6f7f9; color: #222; }
+    h1 { font-size: 18px; margin: 0 0 16px; } h1 a { font-size: 13px; font-weight: normal; margin-left: 12px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+    .card { background: #fff; border-radius: 8px; padding: 12px 14px; box-shadow: 0 1px 3px #0002;
+            border-left: 4px solid #ccc; }
+    .card h2 { font-size: 11px; text-transform: uppercase; color: #777; margin: 0 0 4px; letter-spacing: .04em; }
+    .card b { font-size: 22px; display: block; } .card small { color: #777; }
+    .ok { border-left-color: #2e9e5b; } .warn { border-left-color: #e8a317; } .bad { border-left-color: #d64545; }
+    .bad b { color: #d64545; }
+    table { margin-top: 20px; border-collapse: collapse; background: #fff; box-shadow: 0 1px 3px #0002; }
+    th, td { text-align: left; padding: 6px 14px; border-bottom: 1px solid #eee; }
+    .ext-installed td:nth-child(2) { color: #2e9e5b; } .ext-missing { color: #aaa; }
+    footer { margin-top: 16px; color: #888; font-size: 12px; }
+    #status:not(:has(section)) { color: #888; }
+  </style>
+</head>
+<body data-init="@get('/status/stream')">
+  <h1>planisphere status <a href="/viewer">map viewer</a></h1>
+  <div id="status">connecting…</div>
+</body>
+</html>

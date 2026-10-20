@@ -1,0 +1,68 @@
+listen = "127.0.0.1:8080"
+# public_url = "https://tiles.example.com"
+
+[database]
+url = "postgres://planisphere:planisphere@localhost/gis"   # $PLANISPHERE_DATABASE_URL overrides
+# TLS uses libpq parameters in the URL. For Amazon RDS:
+#   ?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
+pool_size = 8
+statement_timeout_ms = 10000
+connect_attempts = 10   # serve: retry initial connection with exponential backoff
+
+[tiles]
+schemas = ["tiles"]
+cache_max_age_secs = 300   # Cache-Control max-age sent to clients
+cache_max_mb = 256         # in-process tile cache; 0 disables
+cache_ttl_secs = 3600      # safety net for data changed without a change trigger
+slow_ms = 1000             # log tile queries slower than this, with layer and z/x/y
+
+# Only database-health failures count (connection loss, SQLSTATE 08/53/58/57P0x);
+# query errors such as statement timeouts never open the circuit.
+[database.breaker]
+failure_threshold = 5
+window_secs = 30.0
+open_secs = 10        # also sent as Retry-After on 503
+max_concurrency = 0   # 0 = 4 x pool_size
+
+# Per-client-IP GCRA limit; /health and /ready are exempt. requests_per_sec = 0 disables.
+[rate_limit]
+requests_per_sec = 50.0
+burst = 100                    # a map viewport fetches dozens of tiles at once
+trust_x_forwarded_for = false  # only behind a proxy that sets the header
+
+# Admin MCP endpoint at /mcp (read-only tools: status, list_layers, describe_layer, probe_tile).
+# On a loopback listen address the token is optional; on any other address it is required.
+[mcp]
+enabled = true
+token_env = "PLANISPHERE_MCP_TOKEN"
+
+# OGC WMS 1.3.0 / 1.1.1 at /wms, rendered server-side from the same tile functions.
+[wms]
+title = "planisphere"
+# style = "dev/style.json"   # MapLibre style (v8 subset), relative to this file; unset = automatic
+max_size = 4096              # largest WIDTH/HEIGHT
+max_tiles = 64               # most tiles one GetMap may fetch
+# font = "fonts/NotoSansCJK.ttf"   # label font; unset = bundled Noto Sans (Latin/Greek/Cyrillic)
+
+# Authentication. With no issuers, auth is OFF and every layer is public (development).
+# Apps mint short-lived JWTs (EdDSA/ES256/RS256; never HS*) for their users; planisphere
+# verifies them and passes the claims to PostgreSQL for row-level security.
+# See sql/planisphere-auth.sql. Connect as a role that is not superuser/BYPASSRLS.
+[auth]
+audience = "planisphere"
+leeway_secs = 30
+# [[auth.issuers]]
+# iss = "hallucination"
+# public_key = "keys/hallucination.pub.pem"   # relative to this file
+# algorithm = "EdDSA"
+# [[auth.issuers]]
+# iss = "commonshare"
+# jwks_file = "keys/commonshare.jwks.json"     # rotation: keys selected by kid
+# [[auth.issuers]]
+# iss = "https://auth.example.com"
+# jwks_url = "https://auth.example.com/.well-known/jwks.json"   # fetched, refreshed
+# jwks_refresh_secs = 300                          # unknown kid refetches early (≥30s apart)
+
+# Query functions: fn(params jsonb) RETURNS jsonb at /functions/{name}. Empty disables.
+[functions]
+schemas = ["api"]

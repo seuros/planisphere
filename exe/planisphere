@@ -1,0 +1,11 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'planisphere'
+
+begin
+  exec(Planisphere.executable, *ARGV)
+rescue Planisphere::UnsupportedPlatform => e
+  warn e.message
+  exit 1
+end

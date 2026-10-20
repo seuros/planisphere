@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>planisphere</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@6.14.0/dist/maplibre-gl.css">
+  <style>
+    html, body, #map { margin: 0; height: 100%; font: 13px/1.4 system-ui, sans-serif; }
+    #panel { position: absolute; top: 10px; left: 10px; z-index: 1; background: #fffe;
+             padding: 8px 12px; border-radius: 6px; box-shadow: 0 1px 4px #0004; max-width: 260px; }
+    #panel h1 { font-size: 14px; margin: 0 0 6px; }
+    #panel label { display: block; white-space: nowrap; }
+    #panel small { color: #666; }
+  </style>
+</head>
+<body>
+  <div id="panel"><h1>planisphere <small><a href="/status">status</a> <span id="live" style="opacity:.4">● live</span></small></h1><div id="layers">loading…</div></div>
+  <div id="map"></div>
+  <script type="module">
+    // Dev viewer: discovers every layer from /tiles and draws it over the MapLibre demo basemap.
+    import * as maplibregl from "https://cdn.jsdelivr.net/npm/maplibre-gl@6.14.0/dist/maplibre-gl.mjs";
+
+    // Dev only: /viewer?token=<jwt> shows layers that need auth (and their events).
+    const token = new URLSearchParams(location.search).get("token");
+    const auth = token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+    // /viewer?world=local shows layers that tile their own planar space (crs "local"), such
+    // as a game world, on a blank background instead of an Earth basemap.
+    const localWorld = new URLSearchParams(location.search).get("world") === "local";
+    const blank = { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#0b1a2a" } }] };
+    const map = new maplibregl.Map({
+      renderWorldCopies: !localWorld,
+      transformRequest: (url) => (token && url.startsWith(location.origin) ? { url, ...auth } : { url }),
+      container: "map",
+      style: localWorld ? blank : "https://demotiles.maplibre.org/style.json",
+      center: localWorld ? [0, 0] : [10, 30],
+      zoom: localWorld ? 1 : 1.5,
+      hash: true,
+    });
+    map.addControl(new maplibregl.NavigationControl());
+
+    const RAMP = ["#ffffcc", "#a1dab4", "#41b6c4", "#2c7fb8", "#253494"];
+
+    // Colour by the first numeric field, spread over a guessed range the user can read off popups.
+    const PALETTE = ["#e4572e", "#2e86ab", "#76b041", "#a23b72", "#f1a208", "#7b6cf6", "#17bebb", "#ff9fb2"];
+
+    function colour(fields) {
+      // A numeric field named *_index is categorical (e.g. which nation owns a cell).
+      const category = Object.entries(fields ?? {}).find(([name, type]) => type === "Number" && name.endsWith("_index"));
+      if (category) {
+        const [name] = category;
+        return ["case", ["has", name],
+          ["at", ["%", ["to-number", ["get", name], 0], PALETTE.length], ["literal", PALETTE]],
+          "#3a4a5c"];
+      }
+      const numeric = Object.entries(fields ?? {}).find(([, type]) => type === "Number");
+      if (!numeric) return "#e4572e";
+      const [name] = numeric;
+      const stops = name === "km" ? [0, 500, 1500, 3000, 6000] : [0, 1e6, 5e6, 1e7, 2e7];
+      return ["interpolate", ["linear"], ["to-number", ["get", name], 0],
+              ...stops.flatMap((s, i) => [s, RAMP[i]])];
+    }
+
+    function addLayer(tilejson) {
+      const source = tilejson.name;
+      map.addSource(source, { type: "vector", url: `/tiles/${source}.json` });
+      const ids = [];
+      for (const vl of tilejson.vector_layers) {
+        const base = { source, "source-layer": vl.id };
+        const fill = colour(vl.fields);
+        map.addLayer({ ...base, id: `${vl.id}-fill`, type: "fill",
+          filter: ["==", ["geometry-type"], "Polygon"],
+          paint: { "fill-color": fill, "fill-opacity": 0.55, "fill-outline-color": "#fff8" } });
+        map.addLayer({ ...base, id: `${vl.id}-line`, type: "line",
+          filter: ["==", ["geometry-type"], "LineString"],
+          paint: { "line-color": fill, "line-width": 2 } });
+        map.addLayer({ ...base, id: `${vl.id}-point`, type: "circle",
+          filter: ["==", ["geometry-type"], "Point"],
+          paint: { "circle-color": fill, "circle-radius": 6,
+                   "circle-stroke-color": "#222", "circle-stroke-width": 1 } });
+        ids.push(`${vl.id}-fill`, `${vl.id}-line`, `${vl.id}-point`);
+        map.on("click", `${vl.id}-fill`, popup);
+        map.on("click", `${vl.id}-point`, popup);
+      }
+      return ids;
+    }
+
+    function popup(e) {
+      const f = e.features[0];
+      const rows = Object.entries(f.properties).map(([k, v]) => `<b>${k}</b>: ${v}`).join("<br>");
+      new maplibregl.Popup().setLngLat(e.lngLat).setHTML(`<i>${f.layer["source-layer"]}</i><br>${rows}`).addTo(map);
+    }
+
+    // Live updates: refetch only the layer that changed; add layers that appear.
+    function listen() {
+      const events = new EventSource("/events" + (token ? `?access_token=${encodeURIComponent(token)}` : ""));
+      const flash = (text) => {
+        const el = document.getElementById("live");
+        el.textContent = text;
+        el.style.opacity = 1;
+        setTimeout(() => (el.style.opacity = 0.4), 800);
+      };
+      events.addEventListener("change", (e) => {
+        const { layer } = JSON.parse(e.data);
+        if (map.getSource(layer)) map.refreshTiles(layer);
+        flash(`↻ ${layer}`);
+      });
+      events.addEventListener("resync", () => {
+        for (const id of Object.keys(map.getStyle().sources)) if (id !== "maplibre") map.refreshTiles(id);
+      });
+      events.addEventListener("catalog", () => location.reload());
+      events.addEventListener("expired", () => events.close());
+    }
+
+    map.on("load", async () => {
+      const all = (await (await fetch("/tiles", auth)).json()).layers;
+      const layers = all.filter((l) => (l.crs === "local") === localWorld);
+      const panel = document.getElementById("layers");
+      panel.textContent = "";
+      // Polygons first so points stay on top.
+      layers.sort((a, b) => (a.id === "hexbins" ? -1 : b.id === "hexbins" ? 1 : 0));
+      for (const layer of layers) {
+        const tilejson = await (await fetch(`/tiles/${layer.id}.json`, auth)).json();
+        const ids = addLayer(tilejson);
+        const label = document.createElement("label");
+        const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: true });
+        box.onchange = () => ids.forEach((id) => map.setLayoutProperty(id, "visibility", box.checked ? "visible" : "none"));
+        label.append(box, ` ${layer.id} `, Object.assign(document.createElement("small"), {
+          textContent: `z${layer.minzoom}–${layer.maxzoom}` }));
+        panel.append(label);
+      }
+      listen();
+    });
+  </script>
+</body>
+</html>

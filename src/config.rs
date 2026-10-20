@@ -1,0 +1,336 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("reading {path}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parsing config")]
+    Parse(#[from] toml::de::Error),
+    #[error("invalid config: {0}")]
+    Invalid(&'static str),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub listen: SocketAddr,
+    /// Base URL advertised in TileJSON/OGC links. Derived from the request `Host` when unset.
+    pub public_url: Option<String>,
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub tiles: TilesConfig,
+    #[serde(default)]
+    pub rate_limit: RateLimitConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
+    #[serde(default)]
+    pub wms: WmsConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub functions: FunctionsConfig,
+}
+
+/// Query functions `fn(params jsonb) RETURNS jsonb` at `/functions/{name}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FunctionsConfig {
+    /// Schemas scanned for query functions; empty disables them.
+    pub schemas: Vec<String>,
+}
+
+impl Default for FunctionsConfig {
+    fn default() -> Self {
+        Self { schemas: vec!["api".to_owned()] }
+    }
+}
+
+/// JWT verification. With no issuers, auth is off (development only): every layer is public.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthConfig {
+    /// Required `aud` claim.
+    pub audience: String,
+    /// Clock skew tolerated on `exp` / `nbf`.
+    pub leeway_secs: u64,
+    pub issuers: Vec<IssuerConfig>,
+    /// Start even when connected as a superuser or `BYPASSRLS` role (RLS would not apply).
+    pub allow_privileged_role: bool,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            audience: "planisphere".to_owned(),
+            leeway_secs: 30,
+            issuers: Vec::new(),
+            allow_privileged_role: false,
+        }
+    }
+}
+
+/// One trusted token issuer: a single public key, or a JWKS file or URL (key rotation).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerConfig {
+    /// Exact `iss` claim value.
+    pub iss: String,
+    /// PEM public key, relative to the config file.
+    pub public_key: Option<PathBuf>,
+    /// `EdDSA`, `ES256`, `ES384`, `RS256`, `PS256`… (required with `public_key`).
+    pub algorithm: Option<String>,
+    /// JWKS JSON file, relative to the config file; keys are chosen by `kid`.
+    pub jwks_file: Option<PathBuf>,
+    /// JWKS URL (`https://`; plain `http://` only to loopback), fetched at startup and
+    /// refreshed in the background, or early when a token names an unknown `kid`.
+    pub jwks_url: Option<String>,
+    #[serde(default = "default_jwks_refresh_secs")]
+    pub jwks_refresh_secs: u64,
+}
+
+const fn default_jwks_refresh_secs() -> u64 {
+    300
+}
+
+/// WMS 1.3.0 / 1.1.1 at `/wms`, rendered from the tile functions.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WmsConfig {
+    pub title: String,
+    /// `MapLibre` style JSON (v8 subset). Unset: one automatic style per layer.
+    pub style: Option<PathBuf>,
+    /// Largest WIDTH/HEIGHT accepted, advertised as MaxWidth/MaxHeight.
+    pub max_size: u32,
+    /// Most tiles one `GetMap` may fetch across all its layers.
+    pub max_tiles: usize,
+    /// TrueType/OpenType font for labels, relative to the config file. Unset: bundled
+    /// Noto Sans (Latin, Greek, Cyrillic).
+    pub font: Option<PathBuf>,
+}
+
+impl Default for WmsConfig {
+    fn default() -> Self {
+        Self {
+            title: "planisphere".to_owned(),
+            style: None,
+            max_size: 4096,
+            max_tiles: 64,
+            font: None,
+        }
+    }
+}
+
+/// Admin MCP endpoint at `/mcp`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct McpConfig {
+    pub enabled: bool,
+    /// Environment variable holding the bearer token. Required unless `listen` is loopback.
+    pub token_env: String,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self { enabled: true, token_env: "PLANISPHERE_MCP_TOKEN".to_owned() }
+    }
+}
+
+/// Per-client-IP GCRA limit on every route except `/health` and `/ready`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RateLimitConfig {
+    /// Sustained rate; 0 disables rate limiting.
+    pub requests_per_sec: f64,
+    /// Requests allowed back-to-back from idle (a map viewport loads dozens of tiles at once).
+    pub burst: u32,
+    /// Key on the first `X-Forwarded-For` hop. Only enable behind a proxy that sets it.
+    pub trust_x_forwarded_for: bool,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self { requests_per_sec: 50.0, burst: 100, trust_x_forwarded_for: false }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TilesConfig {
+    /// Schemas scanned for tile functions `fn(z int, x int, y int [, query json]) RETURNS bytea`.
+    pub schemas: Vec<String>,
+    pub cache_max_age_secs: u32,
+    /// In-process tile cache budget; 0 disables it.
+    pub cache_max_mb: u64,
+    /// Safety net for data changed without a change trigger.
+    pub cache_ttl_secs: u64,
+    /// Log tile queries slower than this (milliseconds).
+    pub slow_ms: u64,
+}
+
+impl Default for TilesConfig {
+    fn default() -> Self {
+        Self {
+            schemas: vec!["public".to_owned()],
+            cache_max_age_secs: 300,
+            cache_max_mb: 256,
+            cache_ttl_secs: 3600,
+            slow_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// libpq-style connection string or `postgres://` URL. `$PLANISPHERE_DATABASE_URL` wins.
+    pub url: String,
+    #[serde(default = "DatabaseConfig::default_pool_size")]
+    pub pool_size: usize,
+    /// Per-connection `statement_timeout`; 0 disables it.
+    #[serde(default = "DatabaseConfig::default_statement_timeout_ms")]
+    pub statement_timeout_ms: u32,
+    /// `serve` retries the initial connection this many times (exponential backoff).
+    #[serde(default = "DatabaseConfig::default_connect_attempts")]
+    pub connect_attempts: u8,
+    #[serde(default)]
+    pub breaker: BreakerConfig,
+}
+
+/// Circuit breaker around tile queries. Only database-health failures count
+/// (connection loss, `08`/`53`/`57P0x` SQLSTATEs), never per-query errors.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BreakerConfig {
+    /// Health failures within `window_secs` that open the circuit.
+    pub failure_threshold: usize,
+    pub window_secs: f64,
+    /// How long the circuit stays open before probing; also the `Retry-After` value.
+    pub open_secs: u32,
+    /// Concurrent tile queries before shedding load; 0 = 4 x `pool_size`.
+    pub max_concurrency: usize,
+}
+
+impl Default for BreakerConfig {
+    fn default() -> Self {
+        Self { failure_threshold: 5, window_secs: 30.0, open_secs: 10, max_concurrency: 0 }
+    }
+}
+
+impl DatabaseConfig {
+    const fn default_pool_size() -> usize {
+        8
+    }
+
+    const fn default_statement_timeout_ms() -> u32 {
+        10_000
+    }
+
+    const fn default_connect_attempts() -> u8 {
+        10
+    }
+}
+
+/// Overrides `database.url`, so credentials need not live in the config file.
+pub const DATABASE_URL_ENV: &str = "PLANISPHERE_DATABASE_URL";
+
+impl Config {
+    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL`, and resolve relative paths against the
+    /// config file's directory.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
+        let database_url = std::env::var(DATABASE_URL_ENV).ok().filter(|u| !u.trim().is_empty());
+        Self::build(&raw, database_url, path.parent())
+    }
+
+    #[cfg(test)]
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        Self::build(raw, None, None)
+    }
+
+    fn build(
+        raw: &str,
+        database_url: Option<String>,
+        base: Option<&Path>,
+    ) -> Result<Self, ConfigError> {
+        let mut config: Self = toml::from_str(raw)?;
+        if let Some(url) = database_url {
+            config.database.url = url;
+        }
+        if let Some(base) = base {
+            let resolve = |path: &mut PathBuf| {
+                if path.is_relative() {
+                    *path = base.join(&*path);
+                }
+            };
+            let paths = config.wms.style.iter_mut().chain(config.wms.font.iter_mut()).chain(
+                config
+                    .auth
+                    .issuers
+                    .iter_mut()
+                    .flat_map(|i| i.public_key.iter_mut().chain(i.jwks_file.iter_mut())),
+            );
+            paths.for_each(resolve);
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        (!self.database.url.trim().is_empty())
+            .ok_or(ConfigError::Invalid("database.url is empty"))?;
+        (self.database.pool_size > 0)
+            .ok_or(ConfigError::Invalid("database.pool_size must be > 0"))?;
+        let breaker = &self.database.breaker;
+        (breaker.failure_threshold > 0)
+            .ok_or(ConfigError::Invalid("database.breaker.failure_threshold must be > 0"))?;
+        (breaker.window_secs > 0.0)
+            .ok_or(ConfigError::Invalid("database.breaker.window_secs must be > 0"))?;
+        (breaker.open_secs > 0)
+            .ok_or(ConfigError::Invalid("database.breaker.open_secs must be > 0"))?;
+        (self.database.connect_attempts > 0)
+            .ok_or(ConfigError::Invalid("database.connect_attempts must be > 0"))?;
+        let limit = &self.rate_limit;
+        (limit.requests_per_sec.is_finite() && limit.requests_per_sec >= 0.0)
+            .ok_or(ConfigError::Invalid("rate_limit.requests_per_sec must be >= 0"))?;
+        (limit.requests_per_sec == 0.0 || limit.burst > 0)
+            .ok_or(ConfigError::Invalid("rate_limit.burst must be > 0"))?;
+        (self.wms.max_size >= 64).ok_or(ConfigError::Invalid("wms.max_size must be >= 64"))?;
+        (self.wms.max_tiles > 0).ok_or(ConfigError::Invalid("wms.max_tiles must be > 0"))?;
+        (!self.auth.audience.trim().is_empty())
+            .ok_or(ConfigError::Invalid("auth.audience is empty"))?;
+        for issuer in &self.auth.issuers {
+            (!issuer.iss.trim().is_empty())
+                .ok_or(ConfigError::Invalid("auth.issuers[].iss is empty"))?;
+            match (&issuer.public_key, &issuer.algorithm, &issuer.jwks_file, &issuer.jwks_url) {
+                (Some(_), Some(_), None, None)
+                | (None, None, Some(_), None)
+                | (None, None, None, Some(_)) => {}
+                _ => {
+                    return Err(ConfigError::Invalid(
+                        "each auth issuer needs exactly one of public_key + algorithm, \
+                         jwks_file, or jwks_url",
+                    ));
+                }
+            }
+            (issuer.jwks_refresh_secs > 0)
+                .ok_or(ConfigError::Invalid("auth.issuers[].jwks_refresh_secs must be > 0"))?;
+        }
+        (!self.tiles.schemas.is_empty()).ok_or(ConfigError::Invalid("tiles.schemas is empty"))?;
+        if let Some(url) = &self.public_url {
+            (url.starts_with("http://") || url.starts_with("https://"))
+                .ok_or(ConfigError::Invalid("public_url must start with http:// or https://"))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,75 @@
+[package]
+name = "planisphere"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "PostGIS-native map server"
+license = "MIT"
+repository = "https://github.com/seuros/planisphere"
+# The published crate is the server only: no tests, test data, dev tooling or docs.
+include = [
+    "/src/**",
+    "!/src/**/tests.rs",
+    "!/src/**/test_support.rs",
+    "!/src/**/testdata/**",
+    "/assets/**",
+    "/sql/**",
+    "/README.md",
+    "/Cargo.toml",
+    "/Cargo.lock",
+]
+
+[dependencies]
+ab_glyph = "0.2.32"
+anyhow = "1.0.104"
+breaker-machines = { version = "0.20.0", features = ["async"] }
+chrono-machines = { version = "0.9.0", features = ["async"] }
+color_quant = "2.0.0"
+deadpool-postgres = "0.14.2"
+geo-types = "0.7"
+jpeg-encoder = "0.7.1"
+jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
+mcp-host = { version = "0.13.1", features = ["http", "macros"] }
+moka = { version = "0.12.16", features = ["future"] }
+mvt-reader = "2.5.0"
+png = "0.18.1"
+rama = { version = "0.4.0", default-features = false, features = ["std", "http", "http-backend", "tcp", "rustls", "ring", "compression"] }
+# Direct dependency for HttpServer: rama 0.4 re-exports it only under `http-full`,
+# which drags in rama-dns (bindgen, libclang). rama 0.5 fixes the re-export.
+rama-http-backend = "0.4.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.5"
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+throttle-machines = "0.3.0"
+tiny-skia = "0.12.0"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal"] }
+tokio-postgres = { version = "0.7.18", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14.0", features = ["ring"] }
+toml = "1.1.8"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+usage-rs = "7.0.0"
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+
+[dev-dependencies]
+roxmltree = "0.21.1"
+tempfile = "3.27.0"
+usage-rs = { version = "7", features = ["test"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "warn"
+dead_code_pub_in_binary = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

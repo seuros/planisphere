@@ -1,0 +1,69 @@
+name: native-gems
+
+# Builds the planisphere binary for every platform gem and packages the gems.
+# Called by release-please; run it by hand to check a branch builds everywhere.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: arm64-darwin, target: aarch64-apple-darwin, os: macos-15, tool: cargo }
+          - { platform: x86_64-darwin, target: x86_64-apple-darwin, os: macos-15, tool: cargo }
+          # glibc 2.17 keeps the binary runnable on old distributions.
+          - { platform: x86_64-linux, target: x86_64-unknown-linux-gnu, glibc: '.2.17', os: ubuntu-latest, tool: zigbuild }
+          - { platform: aarch64-linux, target: aarch64-unknown-linux-gnu, glibc: '.2.17', os: ubuntu-latest, tool: zigbuild }
+          - { platform: x86_64-linux-musl, target: x86_64-unknown-linux-musl, os: ubuntu-latest, tool: zigbuild }
+          - { platform: amd64-freebsd, target: x86_64-unknown-freebsd, os: ubuntu-latest, tool: cross }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.99 --profile minimal --target "${{ matrix.target }}"
+          rustup default 1.99
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (cargo)
+        if: matrix.tool == 'cargo'
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Build (cargo-zigbuild)
+        if: matrix.tool == 'zigbuild'
+        run: |
+          pip install --user cargo-zigbuild
+          cargo zigbuild --release --locked --target "${{ matrix.target }}${{ matrix.glibc }}"
+
+      - name: Build (cross)
+        if: matrix.tool == 'cross'
+        run: |
+          cargo install --locked cross
+          cross build --release --locked --target "${{ matrix.target }}"
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+
+      - name: Package platform gem
+        run: bundle exec rake "native:gem[${{ matrix.platform }}]"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-gem-${{ matrix.platform }}
+          path: pkg/*.gem
+          if-no-files-found: error
