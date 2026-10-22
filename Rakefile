@@ -91,7 +91,7 @@ namespace :gems do
   desc 'Download every gem attached to the GitHub Release for VERSION (default: current) into pkg/ via gh'
   task :pull_all, [:version] do |_t, args|
     version = args[:version] || GEMSPEC.version.to_s
-    tag = "v#{version}"
+    tag = "#{GEMSPEC.name}-v#{version}"
 
     sh 'gh', 'release', 'download', tag, '--repo', GITHUB_REPO, '--pattern', '*.gem', '--dir', 'pkg', '--clobber'
 
