@@ -231,7 +231,7 @@ what is installed, what could be, and version caveats. For example, pgRouting 4.
 | `/`, `/conformance`, `/api` | OGC API landing page, conformance classes, OpenAPI 3.0 |
 | `/collections/{layer}/tiles/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}` | OGC API tile |
 | `/tileMatrixSets/WebMercatorQuad` | tile matrix set definition (OGC 17-083r4) |
-| `/wms` | WMS 1.3.0 / 1.1.1: `GetCapabilities`, `GetMap`, `GetFeatureInfo` |
+| `/wms` | WMS 1.3.0 / 1.1.1: `GetCapabilities`, `GetMap`, `GetFeatureInfo`, `GetLegendGraphic` |
 | `/functions`, `/functions/{name}` | query functions (`GET` params or `POST` JSON) |
 | `/events` | live `change` / `catalog` events (SSE), filtered per tenant |
 | `/viewer` | MapLibre map of every layer, refreshed live |
@@ -296,7 +296,14 @@ shaping, so scripts that need it (Arabic, Indic) render unjoined. Icons and
 Unsupported style syntax is rejected at startup, naming the layer. See
 [`dev/style.json`](dev/style.json) for an example.
 
-Not yet: `GetLegendGraphic`, icons, curved line labels.
+`GetLegendGraphic` draws one row per style layer of `LAYER`, with a swatch in its own
+paint. A colour driven by a property (`interpolate`, `step` or `match` over `get`) becomes
+one row per stop or category, such as `< 5,000,000` or `motorway, trunk`. `SCALE` picks
+the zoom; otherwise the legend is drawn at zoom 10. `WIDTH`/`HEIGHT` size the swatches,
+and `TRANSPARENT` and `BGCOLOR` work as in `GetMap`. Each layer's style advertises its
+legend through `LegendURL`, which QGIS and web clients pick up.
+
+Not yet: icons, curved line labels.
 
 ## Configuration
 

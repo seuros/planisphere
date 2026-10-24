@@ -19,7 +19,8 @@ pub fn document(app: &App, version: Version, base: &str) -> String {
     let mut layers = String::new();
     let catalog = app.catalog.snapshot();
     for layer in catalog.earth_layers() {
-        layer_xml(&mut layers, layer, version);
+        let legend = super::legend::legend_url(app, layer, base, version);
+        layer_xml(&mut layers, layer, version, &legend);
     }
     let union = catalog
         .earth_layers()
@@ -93,7 +94,7 @@ pub fn document(app: &App, version: Version, base: &str) -> String {
     }
 }
 
-fn layer_xml(out: &mut String, layer: &Layer, version: Version) {
+fn layer_xml(out: &mut String, layer: &Layer, version: Version, legend: &str) {
     let name = escape(&layer.id);
     let title = escape(layer.meta.title(&layer.id));
     let abstract_ = layer
@@ -117,7 +118,7 @@ fn layer_xml(out: &mut String, layer: &Layer, version: Version) {
     writeln!(
         out,
         r#"    <Layer queryable="1"><Name>{name}</Name><Title>{title}</Title>{abstract_}
-{bounds}      <Style><Name>default</Name><Title>default</Title></Style>{scale}
+{bounds}      <Style><Name>default</Name><Title>default</Title>{legend}</Style>{scale}
     </Layer>"#
     )
     .expect("writing to a String cannot fail");

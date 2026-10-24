@@ -8,6 +8,7 @@
 pub mod draw;
 pub mod encode;
 pub mod labels;
+pub mod legend;
 pub mod query;
 pub mod text;
 

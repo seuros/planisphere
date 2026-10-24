@@ -40,15 +40,16 @@ fn diffs_layers_extensions_and_style() {
     assert_eq!(changes.removed, ["rivers"]);
     assert_eq!(changes.changed, ["cities"], "comment metadata changed");
     assert_eq!(changes.extensions, ["h3"]);
-    assert!(!changes.style);
+    assert!(changes.style, "the automatic style follows the layers");
     assert!(!changes.is_empty());
 
     let same = catalog(layers(&[("roads", None)]));
     assert!(diff(&same, &catalog(layers(&[("roads", None)]))).is_empty(), "identical rediscovery");
 
     let mut restyled = catalog(layers(&[("roads", None)]));
-    restyled.style = Arc::new(Style::default_for(&restyled.layers));
-    assert!(diff(&same, &restyled).style, "style edits alone count as a change");
+    restyled.style = Arc::new(Style { background: None, layers: Vec::new() });
+    let changes = diff(&same, &restyled);
+    assert!(changes.style && changes.added.is_empty(), "style edits alone count as a change");
 }
 
 #[test]

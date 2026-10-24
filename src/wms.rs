@@ -1,4 +1,5 @@
-//! OGC WMS 1.3.0 and 1.1.1 at `/wms`: `GetCapabilities`, `GetMap` and `GetFeatureInfo`.
+//! OGC WMS 1.3.0 and 1.1.1 at `/wms`: `GetCapabilities`, `GetMap`, `GetFeatureInfo` and
+//! `GetLegendGraphic`.
 //!
 //! WMS rules, unlike OGC API: parameter names are case-insensitive, unknown parameters are
 //! ignored, and errors are XML `ServiceExceptionReport`s with HTTP 200 (as `MapServer` does),
@@ -7,6 +8,7 @@
 
 mod capabilities;
 mod feature_info;
+mod legend;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -153,6 +155,8 @@ pub async fn handle(
         || request.eq_ignore_ascii_case("feature_info")
     {
         feature_info::get_feature_info(&app, &params, version, &headers).await
+    } else if request.eq_ignore_ascii_case("GetLegendGraphic") {
+        legend::get_legend_graphic(&app, &params)
     } else if request.is_empty() {
         Err(WmsError::plain("missing REQUEST parameter"))
     } else {

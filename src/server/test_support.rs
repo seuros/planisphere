@@ -3,10 +3,14 @@ use crate::catalog::{Catalog, Live, Source};
 use crate::config::{BreakerConfig, DatabaseConfig};
 use crate::layers::Layer;
 
+/// A catalog as `catalog::load` builds it without a style file: one automatic style per layer.
 pub fn catalog(layers: Vec<Layer>) -> Catalog {
+    let layers: std::collections::BTreeMap<_, _> =
+        layers.into_iter().map(|l| (l.id.clone(), l)).collect();
     Catalog {
         generation: 1,
-        layers: layers.into_iter().map(|l| (l.id.clone(), l)).collect(),
+        style: std::sync::Arc::new(crate::style::Style::default_for(&layers)),
+        layers,
         ..Catalog::empty()
     }
 }
