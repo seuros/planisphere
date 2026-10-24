@@ -5,34 +5,43 @@
 
 use geo_types::{Coord, Geometry, LineString, Polygon};
 use mvt_reader::feature::Feature;
-use tiny_skia::{FillRule, LineJoin, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, LineJoin, Path, Pixmap, Rect, Stroke, Transform};
 
 use super::text::LabelFont;
-use crate::style::{Color, Context, Symbol, TextTransform};
+use crate::style::{Color, Context, Placement, Symbol, TextTransform};
 
 /// Empty pixels kept around each label.
 const PADDING: f32 = 2.0;
 
 pub struct Candidate {
     pub text: String,
-    /// Pixel position of the anchor point.
-    pub at: (f32, f32),
+    pub place: Place,
     pub size: f32,
     pub color: Color,
     pub halo: Option<(Color, f32)>,
     pub symbol: Symbol,
 }
 
-/// The candidate for one feature, if it has text and its anchor lies inside the tile
-/// proper (`0..extent`), so features repeated in neighbouring tiles' buffers label once.
+/// Where a label goes, in output pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    /// Anchor point; the label box is positioned around it by `text-anchor`.
+    Point((f32, f32)),
+    /// Centred `at` pixels along the polyline, glyphs following its bends.
+    Line { points: Vec<(f32, f32)>, at: f32 },
+}
+
+/// Candidates for one feature: one for point placement, one per `symbol-spacing` along each
+/// line for line placement. Only anchors inside the tile proper (`0..extent`) count, so
+/// features repeated in neighbouring tiles' buffers label once.
 #[expect(clippy::cast_possible_truncation, reason = "style numbers are small")]
-pub fn candidate(
+pub fn candidates(
     symbol: &Symbol,
     feature: &Feature,
     ctx: &Context<'_>,
     extent: u32,
     to_px: &impl Fn(Coord<f32>) -> (f32, f32),
-) -> Option<Candidate> {
+) -> Vec<Candidate> {
     let text = symbol.field.eval(ctx).into_text();
     let text = match symbol.transform {
         TextTransform::None => text,
@@ -40,18 +49,13 @@ pub fn candidate(
         TextTransform::Lowercase => text.to_lowercase(),
     };
     if text.trim().is_empty() {
-        return None;
-    }
-    let anchor = anchor(&feature.geometry)?;
-    #[expect(clippy::cast_precision_loss, reason = "MVT extents are small")]
-    let inside =
-        (0.0..extent as f32).contains(&anchor.x) && (0.0..extent as f32).contains(&anchor.y);
-    if !inside {
-        return None;
+        return Vec::new();
     }
     let num = |e: &crate::style::Expr, default: f64| e.eval(ctx).as_num().unwrap_or(default) as f32;
     let opacity = num(&symbol.opacity, 1.0);
-    let color = symbol.color.eval(ctx).as_color()?.with_opacity(opacity);
+    let Some(color) = symbol.color.eval(ctx).as_color().map(|c| c.with_opacity(opacity)) else {
+        return Vec::new();
+    };
     let halo_width = num(&symbol.halo_width, 0.0);
     let halo = symbol
         .halo_color
@@ -59,14 +63,86 @@ pub fn candidate(
         .as_color()
         .filter(|c| c.a > 0.0 && halo_width > 0.0)
         .map(|c| (c.with_opacity(opacity), halo_width));
-    Some(Candidate {
-        text,
-        at: to_px(anchor),
+    #[expect(clippy::cast_precision_loss, reason = "MVT extents are small")]
+    let inside =
+        |c: Coord<f32>| (0.0..extent as f32).contains(&c.x) && (0.0..extent as f32).contains(&c.y);
+    let label = |place| Candidate {
+        text: text.clone(),
+        place,
         size: num(&symbol.size, 16.0).max(1.0),
         color,
         halo,
         symbol: symbol.clone(),
-    })
+    };
+    match symbol.placement {
+        Placement::Point => anchor(&feature.geometry)
+            .filter(|c| inside(*c))
+            .map(|c| label(Place::Point(to_px(c))))
+            .into_iter()
+            .collect(),
+        Placement::Line | Placement::LineCenter => {
+            let mut out = Vec::new();
+            for line in lines(&feature.geometry) {
+                let tile: Vec<Coord<f32>> = line.coords().copied().collect();
+                let points: Vec<(f32, f32)> = tile.iter().map(|c| to_px(*c)).collect();
+                let length = polyline_length(&points);
+                let distances: Vec<f32> = if symbol.placement == Placement::LineCenter {
+                    vec![length / 2.0]
+                } else {
+                    let spacing = symbol.spacing as f32;
+                    std::iter::successors(Some(spacing / 2.0), |d| Some(d + spacing))
+                        .take_while(|d| *d < length)
+                        .collect()
+                };
+                for at in distances {
+                    let Some((i, t)) = locate(&points, at) else { continue };
+                    let a = tile[i];
+                    let b = tile[i + 1];
+                    let anchor =
+                        Coord { x: (b.x - a.x).mul_add(t, a.x), y: (b.y - a.y).mul_add(t, a.y) };
+                    if inside(anchor) {
+                        out.push(label(Place::Line { points: points.clone(), at }));
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Lines a label can follow: linestrings, and polygon outlines.
+fn lines(geometry: &Geometry<f32>) -> Vec<&LineString<f32>> {
+    match geometry {
+        Geometry::LineString(l) => vec![l],
+        Geometry::MultiLineString(ml) => ml.iter().collect(),
+        Geometry::Polygon(p) => vec![p.exterior()],
+        Geometry::MultiPolygon(mp) => mp.iter().map(Polygon::exterior).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn polyline_length(points: &[(f32, f32)]) -> f32 {
+    points.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
+}
+
+/// Segment index and fraction along it at `distance` from the start.
+fn locate(points: &[(f32, f32)], distance: f32) -> Option<(usize, f32)> {
+    let mut remaining = distance;
+    for (i, w) in points.windows(2).enumerate() {
+        let step = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        if remaining <= step && step > 0.0 {
+            return Some((i, remaining / step));
+        }
+        remaining -= step;
+    }
+    None
+}
+
+/// Position and direction (radians) at `distance` along the polyline.
+fn along(points: &[(f32, f32)], distance: f32) -> Option<((f32, f32), f32)> {
+    let (i, t) = locate(points, distance)?;
+    let ((x0, y0), (x1, y1)) = (points[i], points[i + 1]);
+    Some((((x1 - x0).mul_add(t, x0), (y1 - y0).mul_add(t, y0)), (y1 - y0).atan2(x1 - x0)))
 }
 
 /// Point: itself (first of a multipoint). Line: halfway along the longest part.
@@ -133,42 +209,110 @@ pub fn place(pixmap: &mut Pixmap, font: &LabelFont, candidates: &[Candidate]) {
     let image = (pixmap.width() as f32, pixmap.height() as f32);
     let mut placed: Vec<Rect> = Vec::new();
     for label in candidates {
-        let symbol = &label.symbol;
-        #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
-        let max_width = symbol.max_width as f32 * label.size;
-        let Some(laid) = font.layout(&label.text, label.size, max_width) else { continue };
-        let (fx, fy) = symbol.anchor.fraction();
-        #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
-        let (ox, oy) = (symbol.offset[0] as f32 * label.size, symbol.offset[1] as f32 * label.size);
-        let left = laid.width.mul_add(-fx, label.at.0 + ox);
-        let top = laid.height.mul_add(-fy, label.at.1 + oy);
-        let halo = label.halo.map_or(0.0, |(_, w)| w);
-        let pad = PADDING + halo;
-        let Some(bounds) = Rect::from_ltrb(
-            left - pad,
-            top - pad,
-            left + laid.width + pad,
-            top + laid.height + pad,
-        ) else {
-            continue;
+        let pad = PADDING + label.halo.map_or(0.0, |(_, w)| w);
+        let shapes = match &label.place {
+            Place::Point(at) => point_shapes(font, label, *at),
+            Place::Line { points, at } => line_shapes(font, label, points, *at),
         };
-        let partial = bounds.left() < 0.0
-            || bounds.top() < 0.0
-            || bounds.right() > image.0
-            || bounds.bottom() > image.1;
-        let collides = !symbol.allow_overlap && placed.iter().any(|p| overlaps(p, &bounds));
-        if partial || collides {
+        let Some(shapes) = shapes else { continue };
+        let boxes: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|(path, ts)| {
+                let b = path.clone().transform(*ts)?.bounds();
+                Rect::from_ltrb(b.left() - pad, b.top() - pad, b.right() + pad, b.bottom() + pad)
+            })
+            .collect();
+        let partial = boxes.iter().any(|b| {
+            b.left() < 0.0 || b.top() < 0.0 || b.right() > image.0 || b.bottom() > image.1
+        });
+        let collides = !label.symbol.allow_overlap
+            && boxes.iter().any(|b| placed.iter().any(|p| overlaps(p, b)));
+        if boxes.is_empty() || partial || collides {
             continue;
         }
-        placed.push(bounds);
-        let at = Transform::from_translate(left, top);
+        placed.extend(boxes);
         if let Some((colour, width)) = label.halo {
             let stroke =
                 Stroke { width: 2.0 * width, line_join: LineJoin::Round, ..Stroke::default() };
-            pixmap.stroke_path(&laid.path, &super::draw::solid(colour), &stroke, at, None);
+            for (path, ts) in &shapes {
+                pixmap.stroke_path(path, &super::draw::solid(colour), &stroke, *ts, None);
+            }
         }
-        pixmap.fill_path(&laid.path, &super::draw::solid(label.color), FillRule::Winding, at, None);
+        for (path, ts) in &shapes {
+            pixmap.fill_path(path, &super::draw::solid(label.color), FillRule::Winding, *ts, None);
+        }
     }
+}
+
+/// The whole label as one shape, positioned around the anchor by `text-anchor`.
+fn point_shapes(
+    font: &LabelFont,
+    label: &Candidate,
+    at: (f32, f32),
+) -> Option<Vec<(Path, Transform)>> {
+    let symbol = &label.symbol;
+    #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
+    let max_width = symbol.max_width as f32 * label.size;
+    let laid = font.layout(&label.text, label.size, max_width)?;
+    let (fx, fy) = symbol.anchor.fraction();
+    #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
+    let (ox, oy) = (symbol.offset[0] as f32 * label.size, symbol.offset[1] as f32 * label.size);
+    let left = laid.width.mul_add(-fx, at.0 + ox);
+    let top = laid.height.mul_add(-fy, at.1 + oy);
+    Some(vec![(laid.path, Transform::from_translate(left, top))])
+}
+
+/// One shape per glyph, each centred on the line and turned to its direction. Reads left to
+/// right whichever way the line was drawn; `None` if the label overruns the line or the line
+/// bends more than `text-max-angle` between neighbouring glyphs.
+fn line_shapes(
+    font: &LabelFont,
+    label: &Candidate,
+    points: &[(f32, f32)],
+    at: f32,
+) -> Option<Vec<(Path, Transform)>> {
+    let run = font.run(&label.text, label.size)?;
+    let length = polyline_length(points);
+    let half = run.width / 2.0;
+    if at - half < 0.0 || at + half > length {
+        return None;
+    }
+    let ((x0, y0), _) = along(points, at - half)?;
+    let ((x1, y1), _) = along(points, at + half)?;
+    // Upside down if it would run leftwards; a vertical line reads bottom to top.
+    let flip = if (x1 - x0).abs() < 0.5 { y1 > y0 } else { x1 < x0 };
+    let reversed: Vec<(f32, f32)>;
+    let (points, at) = if flip {
+        reversed = points.iter().rev().copied().collect();
+        (reversed.as_slice(), length - at)
+    } else {
+        (points, at)
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "ems and degrees are small")]
+    let (max_bend, offset) =
+        ((label.symbol.max_angle as f32).to_radians(), label.symbol.offset[1] as f32 * label.size);
+    let mut pen = at - half;
+    let mut previous: Option<f32> = None;
+    let mut shapes = Vec::new();
+    for glyph in &run.glyphs {
+        let ((x, y), angle) = along(points, glyph.advance.mul_add(0.5, pen))?;
+        if let Some(prev) = previous {
+            let bend = (angle - prev + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            if bend.abs() > max_bend {
+                return None;
+            }
+        }
+        previous = Some(angle);
+        if let Some(path) = &glyph.path {
+            let ts = Transform::from_translate(x, y)
+                .pre_rotate(angle.to_degrees())
+                .pre_translate(-glyph.advance / 2.0, run.middle + offset);
+            shapes.push((path.clone(), ts));
+        }
+        pen += glyph.advance;
+    }
+    Some(shapes)
 }
 
 fn overlaps(a: &Rect, b: &Rect) -> bool {

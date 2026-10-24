@@ -176,6 +176,38 @@ CREATE INDEX ON public.road_vertices USING gist (geom);
 UPDATE public.roads r SET source = v.id FROM public.road_vertices v WHERE ST_StartPoint(r.geom) = v.geom;
 UPDATE public.roads r SET target = v.id FROM public.road_vertices v WHERE ST_EndPoint(r.geom) = v.geom;
 
+-- Named streets for line labels: grid blocks merged into whole streets, plus a ring road.
+CREATE OR REPLACE FUNCTION tiles.streets(z integer, x integer, y integer)
+RETURNS bytea LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  WITH blocks AS (
+    SELECT kmh, geom,
+           ST_Y(ST_StartPoint(geom)) = ST_Y(ST_EndPoint(geom)) AS horizontal,
+           CASE WHEN ST_Y(ST_StartPoint(geom)) = ST_Y(ST_EndPoint(geom))
+                THEN round((ST_Y(ST_StartPoint(geom)) - 51.88) / 0.011)::int + 1
+                ELSE round((ST_X(ST_StartPoint(geom)) - 4.40) / 0.014)::int + 101 END AS n
+    FROM public.roads
+  ),
+  streets AS (
+    SELECT CASE WHEN max(kmh) > 50 THEN 'Avenue ' ELSE 'Street ' END || n AS name,
+           max(kmh) AS kmh,
+           ST_LineMerge(ST_Collect(geom)) AS geom
+    FROM blocks
+    GROUP BY horizontal, n
+    UNION ALL
+    SELECT 'Ringweg', 80,
+           ST_ExteriorRing(ST_Transform(ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(4.477, 51.918), 4326), 3857), 2600, 48), 4326))
+  )
+  SELECT ST_AsMVT(t, 'streets', 4096, 'geom') FROM (
+    SELECT name, kmh, ST_AsMVTGeom(ST_Transform(geom, 3857), ST_TileEnvelope(z, x, y), 4096, 64) AS geom
+    FROM streets
+    WHERE geom && ST_Transform(ST_TileEnvelope(z, x, y), 4326)
+  ) t WHERE geom IS NOT NULL
+$$;
+COMMENT ON FUNCTION tiles.streets(integer, integer, integer) IS
+  '{"description": "Named streets (line label demo)", "public": true, "minzoom": 10,
+    "bounds": [4.38, 51.86, 4.58, 51.98],
+    "vector_layers": [{"id": "streets", "fields": {"name": "String", "kmh": "Number"}}]}';
+
 -- {"from": "lon,lat", "to": "lon,lat"} -> GeoJSON route with travel time.
 CREATE OR REPLACE FUNCTION api.route(params jsonb) RETURNS jsonb
 LANGUAGE plpgsql STABLE AS $$

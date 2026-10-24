@@ -35,6 +35,22 @@ impl std::fmt::Debug for LabelFont {
     }
 }
 
+/// One glyph of a single-line run: its outline with the pen at the origin on the baseline
+/// (y down), and how far the pen moves after it, kerning included.
+pub struct Glyph {
+    /// `None` for blanks such as spaces.
+    pub path: Option<SkPath>,
+    pub advance: f32,
+}
+
+/// A single line of text as separate glyphs, for placing along a path.
+pub struct Run {
+    pub glyphs: Vec<Glyph>,
+    pub width: f32,
+    /// Distance from the baseline to the middle of the em box (positive is up).
+    pub middle: f32,
+}
+
 /// A laid-out label: its outline with the box's top-left corner at the origin.
 pub struct Laid {
     pub path: SkPath,
@@ -92,6 +108,30 @@ impl LabelFont {
         #[expect(clippy::cast_precision_loss, reason = "a handful of lines")]
         let height = lines.len() as f32 * line_height;
         Some(Laid { path: builder.finish()?, width, height })
+    }
+
+    /// `text` on one line as individual glyphs; `None` when nothing would be visible.
+    pub fn run(&self, text: &str, size: f32) -> Option<Run> {
+        let font = &self.0;
+        let scale = size / font.units_per_em()?;
+        let ids: Vec<GlyphId> = text.chars().map(|c| font.glyph_id(c)).collect();
+        let glyphs: Vec<Glyph> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let kern = ids.get(i + 1).map_or(0.0, |&next| font.kern_unscaled(id, next));
+                let path = font.outline(id).and_then(|outline| {
+                    let mut builder = PathBuilder::new();
+                    push_outline(&mut builder, &outline.curves, 0.0, 0.0, scale);
+                    builder.finish()
+                });
+                Glyph { path, advance: (font.h_advance_unscaled(id) + kern) * scale }
+            })
+            .collect();
+        glyphs.iter().any(|g| g.path.is_some()).then_some(())?;
+        let width = glyphs.iter().map(|g| g.advance).sum();
+        let middle = (font.ascent_unscaled() + font.descent_unscaled()) * scale / 2.0;
+        Some(Run { glyphs, width, middle })
     }
 
     fn advance(&self, text: &str, scale: f32) -> f32 {

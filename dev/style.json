@@ -26,6 +26,21 @@
       }
     },
     {
+      "id": "streets", "type": "line", "source": "streets", "source-layer": "streets",
+      "paint": {
+        "line-color": ["match", ["get", "name"], "Ringweg", "#e07b39", ["step", ["get", "kmh"], "#ffffff", 50, "#f7d26a"]],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2, 16, 9]
+      }
+    },
+    {
+      "id": "street-labels", "type": "symbol", "source": "streets", "source-layer": "streets",
+      "layout": {
+        "text-field": ["get", "name"], "symbol-placement": "line", "symbol-spacing": 300,
+        "text-size": 12
+      },
+      "paint": { "text-color": "#333333", "text-halo-color": "#ffffff", "text-halo-width": 1.5 }
+    },
+    {
       "id": "city-labels", "type": "symbol", "source": "cities", "source-layer": "cities",
       "layout": {
         "text-field": ["get", "name"],

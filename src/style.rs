@@ -77,6 +77,22 @@ pub struct Symbol {
     /// Ems; longer labels wrap at spaces.
     pub max_width: f64,
     pub allow_overlap: bool,
+    pub placement: Placement,
+    /// Pixels between repeated labels along a line.
+    pub spacing: f64,
+    /// Largest bend, in degrees, between neighbouring glyphs of a line label.
+    pub max_angle: f64,
+}
+
+/// `symbol-placement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Points at the point, lines at their midpoint, polygons at their centroid.
+    Point,
+    /// Along lines (and polygon outlines), repeated every `symbol-spacing` px.
+    Line,
+    /// Along lines, once, centred.
+    LineCenter,
 }
 
 /// Which part of the label sits on the anchor point.
@@ -199,11 +215,6 @@ fn symbol(layer: &RawLayer, fail: &impl Fn(String) -> StyleError) -> Result<Symb
     if layout.contains_key("icon-image") {
         return Err(fail("icons (`icon-image`) are not supported".into()));
     }
-    if let Some(placement) = layout.get("symbol-placement").and_then(Json::as_str)
-        && placement != "point"
-    {
-        return Err(fail(format!("`symbol-placement: {placement}` is not supported")));
-    }
     let field = layout.get("text-field").ok_or_else(|| fail("missing `text-field`".into()))?;
     let expr = |section: &Map<String, Json>, name: &str, default: Json| {
         Expr::parse(section.get(name).unwrap_or(&default)).map_err(|e| fail(format!("{name}: {e}")))
@@ -247,6 +258,14 @@ fn symbol(layer: &RawLayer, fail: &impl Fn(String) -> StyleError) -> Result<Symb
             other => return Err(fail(format!("text-transform {other:?}"))),
         },
         max_width: number("text-max-width", 10.0)?,
+        placement: match name("symbol-placement", "point")?.as_str() {
+            "point" => Placement::Point,
+            "line" => Placement::Line,
+            "line-center" => Placement::LineCenter,
+            other => return Err(fail(format!("symbol-placement {other:?}"))),
+        },
+        spacing: number("symbol-spacing", 250.0)?.max(1.0),
+        max_angle: number("text-max-angle", 45.0)?,
         allow_overlap: match layout.get("text-allow-overlap") {
             None => false,
             Some(v) => {

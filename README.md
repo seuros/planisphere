@@ -276,7 +276,8 @@ Without a style file every layer gets an automatic one. The supported subset:
 
 - **Text:** `text-field`, as an expression or a `"{name}"` template.
 - **Layout:** `text-size`, `text-anchor`, `text-offset`, `text-transform`,
-  `text-max-width` (wraps at spaces) and `text-allow-overlap`.
+  `text-max-width` (wraps at spaces), `text-allow-overlap`, `symbol-placement`,
+  `symbol-spacing` and `text-max-angle`.
 - **Paint:** `text-color`, `text-opacity`, `text-halo-color` and `text-halo-width`.
 
 Placement:
@@ -285,13 +286,17 @@ Placement:
   collide with one already placed is dropped.
 - A label cut by the image edge is dropped too, so tiled WMS clients never show half
   a label.
-- Points are labelled at the point, lines at their midpoint, polygons at the centroid
-  of their largest part.
+- With `symbol-placement: point` (the default), points are labelled at the point, lines
+  at their midpoint, polygons at the centroid of their largest part.
+- With `symbol-placement: line`, labels follow lines and polygon outlines glyph by glyph,
+  repeating every `symbol-spacing` px (default 250). They always read left to right, and
+  vertical lines read bottom to top. A label is dropped where the line bends more than
+  `text-max-angle` (default 45°) between two glyphs, or where it's longer than the line.
+  `line-center` places one label at the middle of each line.
 
 `text-font` is ignored. The bundled font is Noto Sans (Latin, Greek, Cyrillic; SIL OFL);
 point `[wms] font` at another TrueType/OpenType file for other scripts. There is no text
-shaping, so scripts that need it (Arabic, Indic) render unjoined. Icons and
-`symbol-placement: line` are rejected.
+shaping, so scripts that need it (Arabic, Indic) render unjoined. Icons are rejected.
 
 Unsupported style syntax is rejected at startup, naming the layer. See
 [`dev/style.json`](dev/style.json) for an example.
@@ -303,7 +308,7 @@ the zoom; otherwise the legend is drawn at zoom 10. `WIDTH`/`HEIGHT` size the sw
 and `TRANSPARENT` and `BGCOLOR` work as in `GetMap`. Each layer's style advertises its
 legend through `LegendURL`, which QGIS and web clients pick up.
 
-Not yet: icons, curved line labels.
+Not yet: icons.
 
 ## Configuration
 

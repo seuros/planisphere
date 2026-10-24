@@ -39,7 +39,7 @@ fn rejects_unsupported_styles() {
         ),
         (
             r#"{"version": 8, "layers": [{"id": "s", "type": "symbol", "source": "a", "source-layer": "a",
-            "layout": {"text-field": "x", "symbol-placement": "line"}}]}"#,
+            "layout": {"text-field": "x", "symbol-placement": "spiral"}}]}"#,
             "symbol-placement",
         ),
         (

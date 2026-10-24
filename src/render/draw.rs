@@ -116,7 +116,7 @@ pub fn paint(
                             zoom,
                         };
                         if passes(style_layer, &ctx) {
-                            labels.extend(labels::candidate(symbol, feature, &ctx, *extent, &px));
+                            labels.extend(labels::candidates(symbol, feature, &ctx, *extent, &px));
                         }
                         continue;
                     }
