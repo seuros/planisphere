@@ -35,7 +35,7 @@ fn rejects_unsupported_styles() {
         (
             r#"{"version": 8, "layers": [{"id": "s", "type": "symbol", "source": "a", "source-layer": "a",
             "layout": {"text-field": "x", "icon-image": "pin"}}]}"#,
-            "icons",
+            "needs a `sprite`",
         ),
         (
             r#"{"version": 8, "layers": [{"id": "s", "type": "symbol", "source": "a", "source-layer": "a",
@@ -130,4 +130,52 @@ fn text_field_templates_become_concatenations() {
         text_field(&serde_json::json!("plain")).expect("literal"),
         Expr::parse(&serde_json::json!("plain")).expect("literal")
     );
+}
+
+fn icon_style(dir: &std::path::Path, layout: &serde_json::Value) -> Result<Style, StyleError> {
+    crate::style::sprite::test_support::write_sprite(dir);
+    let text = serde_json::json!({"version": 8, "sprite": "sprite", "layers": [
+        {"id": "pins", "type": "symbol", "source": "a", "source-layer": "a", "layout": layout}
+    ]})
+    .to_string();
+    Style::parse_at(&text, Some(dir))
+}
+
+#[test]
+fn icons_resolve_against_a_sprite_beside_the_style() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let style = icon_style(
+        dir.path(),
+        &serde_json::json!({"icon-image": "square", "icon-anchor": "bottom",
+        "icon-offset": [0, -2], "icon-size": 1.5}),
+    )
+    .expect("icon without text");
+    let Paint::Symbol(symbol) = &style.layers[0].paint else { panic!("symbol") };
+    assert!(symbol.field.is_none());
+    let icon = symbol.icon.as_ref().expect("icon");
+    assert_eq!((icon.anchor, icon.offset), (Anchor::Bottom, [0.0, -2.0]));
+    assert!(icon.sprite.get("square").is_some());
+}
+
+#[test]
+fn rejects_unusable_icons() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let line = icon_style(
+        dir.path(),
+        &serde_json::json!({"icon-image": "square", "symbol-placement": "line"}),
+    );
+    assert!(line.unwrap_err().to_string().contains("only supported with"));
+    let no_sprite = Style::parse(
+        &serde_json::json!({"version": 8, "layers": [{"id": "p", "type": "symbol",
+        "source": "a", "source-layer": "a", "layout": {"icon-image": "x"}}]})
+        .to_string(),
+    );
+    assert!(no_sprite.unwrap_err().to_string().contains("needs a `sprite`"));
+    let remote =
+        Style::parse(r#"{"version": 8, "sprite": "https://example.com/sprite", "layers": []}"#);
+    assert!(matches!(remote, Err(StyleError::SpriteRef(m)) if m.contains("remote")));
+    let relative = Style::parse(r#"{"version": 8, "sprite": "sprite", "layers": []}"#);
+    assert!(matches!(relative, Err(StyleError::SpriteRef(m)) if m.contains("relative")));
+    let neither = icon_style(dir.path(), &serde_json::json!({"text-size": 12}));
+    assert!(neither.unwrap_err().to_string().contains("`text-field` or `icon-image`"));
 }

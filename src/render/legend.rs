@@ -18,10 +18,25 @@ const INDENT: f32 = 12.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Swatch {
-    Fill { color: Color, outline: Option<Color> },
-    Line { color: Color, width: f32 },
-    Circle { color: Color, radius: f32, stroke: Option<(Color, f32)> },
-    Text { color: Color, halo: Option<(Color, f32)> },
+    Fill {
+        color: Color,
+        outline: Option<Color>,
+    },
+    Line {
+        color: Color,
+        width: f32,
+    },
+    Circle {
+        color: Color,
+        radius: f32,
+        stroke: Option<(Color, f32)>,
+    },
+    Text {
+        color: Color,
+        halo: Option<(Color, f32)>,
+    },
+    /// A sprite icon, already tinted, drawn to fit the swatch.
+    Icon(std::sync::Arc<Pixmap>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +90,16 @@ fn layer_entries(layer: &StyleLayer, zoom: f64, out: &mut Vec<Entry>) {
             )
         }
         Paint::Symbol(symbol) => {
+            if let Some(layout) = &symbol.icon {
+                let tint = colour(&layout.color).unwrap_or(Color::rgb(0, 0, 0));
+                let icon_of = |v: Value| {
+                    let icon = layout.sprite.get(&v.into_text())?.painted(tint)?;
+                    Some(Swatch::Icon(std::sync::Arc::new(icon)))
+                };
+                let rows = classes(&layout.image, &ctx, icon_of);
+                push_rows(layer, rows, || icon_of(layout.image.eval(&ctx)), out);
+                return;
+            }
             let o = opacity(&symbol.opacity);
             let halo_width = num(&symbol.halo_width, 0.0);
             let halo = colour(&symbol.halo_color)
@@ -86,26 +111,42 @@ fn layer_entries(layer: &StyleLayer, zoom: f64, out: &mut Vec<Entry>) {
             )
         }
     };
-    let classes = classes(color_expr, &ctx);
-    if classes.is_empty() {
-        let swatch = colour(color_expr).map(&make);
-        out.push(Entry { label: layer.id.clone(), swatch, indent: false });
+    let rows = classes(color_expr, &ctx, |v| v.as_color().map(&make));
+    push_rows(layer, rows, || colour(color_expr).map(&make), out);
+}
+
+/// A single row when nothing is property-driven, else a heading and one row per class.
+fn push_rows(
+    layer: &StyleLayer,
+    rows: Vec<(String, Swatch)>,
+    single: impl FnOnce() -> Option<Swatch>,
+    out: &mut Vec<Entry>,
+) {
+    if rows.is_empty() {
+        out.push(Entry { label: layer.id.clone(), swatch: single(), indent: false });
         return;
     }
     out.push(Entry { label: layer.id.clone(), swatch: None, indent: false });
-    for (label, color) in classes {
-        out.push(Entry { label, swatch: Some(make(color)), indent: true });
-    }
+    out.extend(rows.into_iter().map(|(label, swatch)| Entry {
+        label,
+        swatch: Some(swatch),
+        indent: true,
+    }));
 }
 
-/// `(label, colour)` per class of a property-driven colour; empty for anything else.
-fn classes(expr: &Expr, ctx: &Context<'_>) -> Vec<(String, Color)> {
+/// `(label, picked value)` per class of a property-driven expression (`interpolate`, `step`
+/// or `match` over `get`); empty for anything else. Classes `pick` rejects are left out.
+fn classes<T>(
+    expr: &Expr,
+    ctx: &Context<'_>,
+    pick: impl Fn(Value) -> Option<T>,
+) -> Vec<(String, T)> {
     let by_property = |input: &Expr| match input {
         Expr::Get(_) => true,
         Expr::ToNumber(args) => matches!(args.first(), Some(Expr::Get(_))),
         _ => false,
     };
-    let colour = |e: &Expr| e.eval(ctx).as_color();
+    let colour = |e: &Expr| pick(e.eval(ctx));
     match expr {
         Expr::Interpolate { input, stops, .. } if by_property(input) => {
             stops.iter().filter_map(|(at, out)| Some((number(*at), colour(out)?))).collect()
@@ -245,6 +286,23 @@ fn draw_swatch(
                     id,
                     None,
                 );
+            }
+        }
+        Swatch::Icon(icon) => {
+            #[expect(clippy::cast_precision_loss, reason = "icon sizes are small")]
+            let (w, h) = (icon.width() as f32, icon.height() as f32);
+            let scale = (rect.width() / w).min(rect.height() / h).min(1.0);
+            let (left, top) = (cx - w * scale / 2.0, cy - h * scale / 2.0);
+            let pattern = tiny_skia::Pattern::new(
+                icon.as_ref().as_ref(),
+                tiny_skia::SpreadMode::Pad,
+                tiny_skia::FilterQuality::Bilinear,
+                1.0,
+                Transform::from_row(scale, 0.0, 0.0, scale, left, top),
+            );
+            let paint = SkPaint { shader: pattern, anti_alias: true, ..SkPaint::default() };
+            if let Some(r) = Rect::from_xywh(left, top, w * scale, h * scale) {
+                pixmap.fill_rect(r, &paint, id, None);
             }
         }
         Swatch::Text { color, halo } => {

@@ -5,21 +5,39 @@
 
 use geo_types::{Coord, Geometry, LineString, Polygon};
 use mvt_reader::feature::Feature;
-use tiny_skia::{FillRule, LineJoin, Path, Pixmap, Rect, Stroke, Transform};
+use std::sync::Arc;
+
+use tiny_skia::{
+    FillRule, FilterQuality, LineJoin, Path, Pattern, Pixmap, Rect, SpreadMode, Stroke, Transform,
+};
 
 use super::text::LabelFont;
-use crate::style::{Color, Context, Placement, Symbol, TextTransform};
+use crate::style::{Anchor, Color, Context, IconLayout, Placement, Symbol, TextTransform};
 
 /// Empty pixels kept around each label.
 const PADDING: f32 = 2.0;
 
 pub struct Candidate {
-    pub text: String,
+    /// `None` for an icon without text.
+    pub text: Option<String>,
+    pub icon: Option<IconDraw>,
     pub place: Place,
     pub size: f32,
     pub color: Color,
     pub halo: Option<(Color, f32)>,
     pub symbol: Symbol,
+}
+
+/// An icon ready to draw: its pixels (tinted when SDF) and display size.
+pub struct IconDraw {
+    pub pixels: Arc<Pixmap>,
+    /// Device pixels per sheet pixel.
+    pub scale: f32,
+    pub opacity: f32,
+    pub anchor: Anchor,
+    /// Device pixels, `[right, down]`.
+    pub offset: (f32, f32),
+    pub allow_overlap: bool,
 }
 
 /// Where a label goes, in output pixels.
@@ -42,20 +60,21 @@ pub fn candidates(
     extent: u32,
     to_px: &impl Fn(Coord<f32>) -> (f32, f32),
 ) -> Vec<Candidate> {
-    let text = symbol.field.eval(ctx).into_text();
-    let text = match symbol.transform {
-        TextTransform::None => text,
-        TextTransform::Uppercase => text.to_uppercase(),
-        TextTransform::Lowercase => text.to_lowercase(),
-    };
-    if text.trim().is_empty() {
+    let text =
+        symbol.field.as_ref().map(|f| f.eval(ctx).into_text()).map(|t| match symbol.transform {
+            TextTransform::None => t,
+            TextTransform::Uppercase => t.to_uppercase(),
+            TextTransform::Lowercase => t.to_lowercase(),
+        });
+    let text = text.filter(|t| !t.trim().is_empty());
+    let num = |e: &crate::style::Expr, default: f64| e.eval(ctx).as_num().unwrap_or(default) as f32;
+    let icon = symbol.icon.as_ref().and_then(|layout| icon(layout, ctx));
+    if text.is_none() && icon.is_none() {
         return Vec::new();
     }
-    let num = |e: &crate::style::Expr, default: f64| e.eval(ctx).as_num().unwrap_or(default) as f32;
     let opacity = num(&symbol.opacity, 1.0);
-    let Some(color) = symbol.color.eval(ctx).as_color().map(|c| c.with_opacity(opacity)) else {
-        return Vec::new();
-    };
+    let color =
+        symbol.color.eval(ctx).as_color().unwrap_or(Color::rgb(0, 0, 0)).with_opacity(opacity);
     let halo_width = num(&symbol.halo_width, 0.0);
     let halo = symbol
         .halo_color
@@ -68,6 +87,7 @@ pub fn candidates(
         |c: Coord<f32>| (0.0..extent as f32).contains(&c.x) && (0.0..extent as f32).contains(&c.y);
     let label = |place| Candidate {
         text: text.clone(),
+        icon: icon.clone(),
         place,
         size: num(&symbol.size, 16.0).max(1.0),
         color,
@@ -81,6 +101,9 @@ pub fn candidates(
             .into_iter()
             .collect(),
         Placement::Line | Placement::LineCenter => {
+            if text.is_none() {
+                return Vec::new();
+            }
             let mut out = Vec::new();
             for line in lines(&feature.geometry) {
                 let tile: Vec<Coord<f32>> = line.coords().copied().collect();
@@ -107,6 +130,30 @@ pub fn candidates(
             }
             out
         }
+    }
+}
+
+/// The sprite icon `icon-image` names for this feature, scaled and tinted; `None` when the
+/// expression is empty or names no icon in the sprite.
+#[expect(clippy::cast_possible_truncation, reason = "style numbers are small")]
+fn icon(layout: &IconLayout, ctx: &Context<'_>) -> Option<IconDraw> {
+    let name = layout.image.eval(ctx).into_text();
+    let icon = layout.sprite.get(&name)?;
+    let size = layout.size.eval(ctx).as_num().unwrap_or(1.0) as f32;
+    let color = layout.color.eval(ctx).as_color().unwrap_or(Color::rgb(0, 0, 0));
+    Some(IconDraw {
+        pixels: Arc::new(icon.painted(color)?),
+        scale: size.max(0.0) / icon.pixel_ratio,
+        opacity: (layout.opacity.eval(ctx).as_num().unwrap_or(1.0) as f32).clamp(0.0, 1.0),
+        anchor: layout.anchor,
+        offset: (layout.offset[0] as f32 * size, layout.offset[1] as f32 * size),
+        allow_overlap: layout.allow_overlap,
+    })
+}
+
+impl Clone for IconDraw {
+    fn clone(&self) -> Self {
+        Self { pixels: Arc::clone(&self.pixels), ..*self }
     }
 }
 
@@ -210,27 +257,43 @@ pub fn place(pixmap: &mut Pixmap, font: &LabelFont, candidates: &[Candidate]) {
     let mut placed: Vec<Rect> = Vec::new();
     for label in candidates {
         let pad = PADDING + label.halo.map_or(0.0, |(_, w)| w);
-        let shapes = match &label.place {
-            Place::Point(at) => point_shapes(font, label, *at),
-            Place::Line { points, at } => line_shapes(font, label, points, *at),
+        let shapes = match (&label.text, &label.place) {
+            (None, _) => Some(Vec::new()),
+            (Some(text), Place::Point(at)) => point_shapes(font, label, text, *at),
+            (Some(text), Place::Line { points, at }) => line_shapes(font, label, text, points, *at),
         };
         let Some(shapes) = shapes else { continue };
-        let boxes: Vec<Rect> = shapes
+        let text_boxes: Vec<Rect> = shapes
             .iter()
             .filter_map(|(path, ts)| {
                 let b = path.clone().transform(*ts)?.bounds();
                 Rect::from_ltrb(b.left() - pad, b.top() - pad, b.right() + pad, b.bottom() + pad)
             })
             .collect();
-        let partial = boxes.iter().any(|b| {
-            b.left() < 0.0 || b.top() < 0.0 || b.right() > image.0 || b.bottom() > image.1
-        });
-        let collides = !label.symbol.allow_overlap
-            && boxes.iter().any(|b| placed.iter().any(|p| overlaps(p, b)));
-        if boxes.is_empty() || partial || collides {
+        let icon_box = match (&label.icon, &label.place) {
+            (Some(icon), Place::Point(at)) => icon_rect(icon, *at),
+            _ => None,
+        };
+        if label.text.is_some() && text_boxes.is_empty()
+            || label.text.is_none() && icon_box.is_none()
+        {
             continue;
         }
-        placed.extend(boxes);
+        let all: Vec<&Rect> = text_boxes.iter().chain(icon_box.as_ref()).collect();
+        let partial = all.iter().any(|b| {
+            b.left() < 0.0 || b.top() < 0.0 || b.right() > image.0 || b.bottom() > image.1
+        });
+        let hits = |b: &Rect| placed.iter().any(|p| overlaps(p, b));
+        let text_collides = !label.symbol.allow_overlap && text_boxes.iter().any(hits);
+        let icon_collides = label.icon.as_ref().is_some_and(|i| !i.allow_overlap)
+            && icon_box.as_ref().is_some_and(hits);
+        if partial || text_collides || icon_collides {
+            continue;
+        }
+        placed.extend(all.into_iter().copied());
+        if let (Some(icon), Some(rect)) = (&label.icon, icon_box) {
+            draw_icon(pixmap, icon, rect);
+        }
         if let Some((colour, width)) = label.halo {
             let stroke =
                 Stroke { width: 2.0 * width, line_join: LineJoin::Round, ..Stroke::default() };
@@ -244,16 +307,39 @@ pub fn place(pixmap: &mut Pixmap, font: &LabelFont, candidates: &[Candidate]) {
     }
 }
 
+/// Where the icon goes around the anchor, in device pixels (unpadded).
+fn icon_rect(icon: &IconDraw, (x, y): (f32, f32)) -> Option<Rect> {
+    #[expect(clippy::cast_precision_loss, reason = "icon sizes are small")]
+    let (w, h) =
+        (icon.pixels.width() as f32 * icon.scale, icon.pixels.height() as f32 * icon.scale);
+    let (fx, fy) = icon.anchor.fraction();
+    Rect::from_xywh(w.mul_add(-fx, x + icon.offset.0), h.mul_add(-fy, y + icon.offset.1), w, h)
+}
+
+fn draw_icon(pixmap: &mut Pixmap, icon: &IconDraw, rect: Rect) {
+    let pattern = Pattern::new(
+        icon.pixels.as_ref().as_ref(),
+        SpreadMode::Pad,
+        FilterQuality::Bilinear,
+        icon.opacity,
+        Transform::from_row(icon.scale, 0.0, 0.0, icon.scale, rect.left(), rect.top()),
+    );
+    let paint =
+        tiny_skia::Paint { shader: pattern, anti_alias: true, ..tiny_skia::Paint::default() };
+    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+}
+
 /// The whole label as one shape, positioned around the anchor by `text-anchor`.
 fn point_shapes(
     font: &LabelFont,
     label: &Candidate,
+    text: &str,
     at: (f32, f32),
 ) -> Option<Vec<(Path, Transform)>> {
     let symbol = &label.symbol;
     #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
     let max_width = symbol.max_width as f32 * label.size;
-    let laid = font.layout(&label.text, label.size, max_width)?;
+    let laid = font.layout(text, label.size, max_width)?;
     let (fx, fy) = symbol.anchor.fraction();
     #[expect(clippy::cast_possible_truncation, reason = "ems are small")]
     let (ox, oy) = (symbol.offset[0] as f32 * label.size, symbol.offset[1] as f32 * label.size);
@@ -268,10 +354,11 @@ fn point_shapes(
 fn line_shapes(
     font: &LabelFont,
     label: &Candidate,
+    text: &str,
     points: &[(f32, f32)],
     at: f32,
 ) -> Option<Vec<(Path, Transform)>> {
-    let run = font.run(&label.text, label.size)?;
+    let run = font.run(text, label.size)?;
     let length = polyline_length(points);
     let half = run.width / 2.0;
     if at - half < 0.0 || at + half > length {

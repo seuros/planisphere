@@ -106,3 +106,39 @@ fn draws_one_row_per_entry() {
         .count();
     assert!(red > 20, "the circle swatch is drawn");
 }
+
+#[test]
+fn constant_icons_are_their_own_swatch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    crate::style::sprite::test_support::write_sprite(dir.path());
+    let text = json!({"version": 8, "sprite": "sprite", "layers": [{"id": "depots", "type": "symbol",
+        "source": "d", "source-layer": "d", "layout": {"icon-image": "dot"}, "paint": {"icon-color": "#00c800"}}]})
+    .to_string();
+    let style = Style::parse_at(&text, Some(dir.path())).expect("style");
+    let entries = entries(&style, "d", 10.0);
+    let Some(Swatch::Icon(icon)) = &entries[0].swatch else {
+        panic!("icon swatch: {:?}", entries[0].swatch)
+    };
+    assert_eq!(icon.pixel(5, 5).expect("centre").demultiply().green(), 200, "tinted SDF");
+    let font = LabelFont::bundled();
+    assert!(draw(&entries, &font, (20.0, 20.0), None).is_some());
+}
+
+#[test]
+fn property_driven_icons_list_their_classes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    crate::style::sprite::test_support::write_sprite(dir.path());
+    let text =
+        json!({"version": 8, "sprite": "sprite", "layers": [{"id": "places", "type": "symbol",
+        "source": "p", "source-layer": "p", "layout": {"text-field": "{name}",
+        "icon-image": ["step", ["get", "pop"], "", 10_000_000, "square"]}}]})
+        .to_string();
+    let style = Style::parse_at(&text, Some(dir.path())).expect("style");
+    let entries = entries(&style, "p", 10.0);
+    assert_eq!(
+        labels(&entries),
+        [("places", false, false), ("10,000,000 and over", true, true)],
+        "the empty class has no icon"
+    );
+    assert!(matches!(entries[1].swatch, Some(Swatch::Icon(_))));
+}

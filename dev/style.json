@@ -1,6 +1,7 @@
 {
   "version": 8,
   "name": "planisphere dev",
+  "sprite": "sprites/dev",
   "sources": {
     "hexbins": { "type": "vector", "url": "/tiles/hexbins.json" },
     "cities": { "type": "vector", "url": "/tiles/cities.json" }
@@ -45,7 +46,9 @@
       "layout": {
         "text-field": ["get", "name"],
         "text-size": ["interpolate", ["linear"], ["zoom"], 0, 11, 6, 16],
-        "text-anchor": "top", "text-offset": [0, 0.6]
+        "text-anchor": "top", "text-offset": [0, 0.6],
+        "icon-image": ["step", ["get", "pop"], "", 10000000, "star"],
+        "icon-allow-overlap": true
       },
       "paint": { "text-color": "#222222", "text-halo-color": "#ffffff", "text-halo-width": 1.5 }
     }

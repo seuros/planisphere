@@ -34,6 +34,7 @@ services:
     volumes:
       - ./dev/planisphere.docker.toml:/etc/planisphere/planisphere.toml:ro
       - ./dev/style.json:/etc/planisphere/style.json:ro
+      - ./dev/sprites:/etc/planisphere/sprites:ro
     ports:
       - "127.0.0.1:8080:8080"
 

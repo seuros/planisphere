@@ -6,15 +6,18 @@
 
 pub mod color;
 pub mod expr;
+pub mod sprite;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
 pub use color::Color;
 pub use expr::{Context, Expr, Value};
+pub use sprite::{Sprite, SpriteError};
 
 use crate::layers::Layer;
 
@@ -58,11 +61,12 @@ pub enum Paint {
     Symbol(Box<Symbol>),
 }
 
-/// A `symbol` layer's text. Icons are not supported; `text-font` is ignored (one font,
-/// `[wms] font`).
+/// A `symbol` layer: text, an icon, or both. `text-font` is ignored (one font, `[wms] font`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Symbol {
-    pub field: Expr,
+    /// `None` for an icon without text.
+    pub field: Option<Expr>,
+    pub icon: Option<IconLayout>,
     /// Pixels.
     pub size: Expr,
     pub color: Expr,
@@ -82,6 +86,22 @@ pub struct Symbol {
     pub spacing: f64,
     /// Largest bend, in degrees, between neighbouring glyphs of a line label.
     pub max_angle: f64,
+}
+
+/// A symbol's `icon-*` properties and the sprite its `icon-image` names come from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IconLayout {
+    pub image: Expr,
+    /// Scale factor on the sprite's own size.
+    pub size: Expr,
+    pub anchor: Anchor,
+    /// Pixels at `icon-size` 1, `[right, down]`.
+    pub offset: [f64; 2],
+    pub opacity: Expr,
+    /// Fill of SDF icons; plain icons draw as they are.
+    pub color: Expr,
+    pub allow_overlap: bool,
+    pub sprite: Arc<Sprite>,
 }
 
 /// `symbol-placement`.
@@ -162,11 +182,16 @@ pub enum StyleError {
     Version,
     #[error("style layer {layer:?}: {message}")]
     Layer { layer: String, message: String },
+    #[error("style sprite: {0}")]
+    SpriteRef(String),
+    #[error(transparent)]
+    Sprite(#[from] SpriteError),
 }
 
 #[derive(Deserialize)]
 struct RawStyle {
     version: u8,
+    sprite: Option<Json>,
     #[serde(default)]
     layers: Vec<RawLayer>,
 }
@@ -210,12 +235,16 @@ fn text_field(value: &Json) -> Result<Expr, expr::ExprError> {
     Expr::parse(&Json::Array(std::iter::once(json!("concat")).chain(parts).collect()))
 }
 
-fn symbol(layer: &RawLayer, fail: &impl Fn(String) -> StyleError) -> Result<Symbol, StyleError> {
+fn symbol(
+    layer: &RawLayer,
+    sprite: Option<&Arc<Sprite>>,
+    fail: &impl Fn(String) -> StyleError,
+) -> Result<Symbol, StyleError> {
     let layout = &layer.layout;
-    if layout.contains_key("icon-image") {
-        return Err(fail("icons (`icon-image`) are not supported".into()));
+    let field = layout.get("text-field");
+    if field.is_none() && !layout.contains_key("icon-image") {
+        return Err(fail("needs `text-field` or `icon-image`".into()));
     }
-    let field = layout.get("text-field").ok_or_else(|| fail("missing `text-field`".into()))?;
     let expr = |section: &Map<String, Json>, name: &str, default: Json| {
         Expr::parse(section.get(name).unwrap_or(&default)).map_err(|e| fail(format!("{name}: {e}")))
     };
@@ -243,7 +272,10 @@ fn symbol(layer: &RawLayer, fail: &impl Fn(String) -> StyleError) -> Result<Symb
     };
     let anchor = name("text-anchor", "center")?;
     Ok(Symbol {
-        field: text_field(field).map_err(|e| fail(format!("text-field: {e}")))?,
+        field: field
+            .map(|f| text_field(f).map_err(|e| fail(format!("text-field: {e}"))))
+            .transpose()?,
+        icon: icon(layer, sprite, fail)?,
         size: expr(layout, "text-size", json!(16))?,
         color: expr(&layer.paint, "text-color", json!("#000000"))?,
         opacity: expr(&layer.paint, "text-opacity", json!(1))?,
@@ -275,16 +307,87 @@ fn symbol(layer: &RawLayer, fail: &impl Fn(String) -> StyleError) -> Result<Symb
     })
 }
 
+fn icon(
+    layer: &RawLayer,
+    sprite: Option<&Arc<Sprite>>,
+    fail: &impl Fn(String) -> StyleError,
+) -> Result<Option<IconLayout>, StyleError> {
+    let layout = &layer.layout;
+    let Some(image) = layout.get("icon-image") else { return Ok(None) };
+    let sprite = sprite.ok_or_else(|| fail("`icon-image` needs a `sprite` in the style".into()))?;
+    if layout.get("symbol-placement").and_then(Json::as_str).is_some_and(|p| p != "point") {
+        return Err(fail("icons are only supported with `symbol-placement: point`".into()));
+    }
+    let expr = |section: &Map<String, Json>, name: &str, default: Json| {
+        Expr::parse(section.get(name).unwrap_or(&default)).map_err(|e| fail(format!("{name}: {e}")))
+    };
+    let anchor = layout.get("icon-anchor").map_or(Ok("center"), |v| {
+        v.as_str().ok_or_else(|| fail("icon-anchor must be a string".into()))
+    })?;
+    let offset = match layout.get("icon-offset").and_then(Json::as_array).map(Vec::as_slice) {
+        None if !layout.contains_key("icon-offset") => [0.0, 0.0],
+        Some([Json::Number(x), Json::Number(y)]) => {
+            [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0)]
+        }
+        _ => return Err(fail("icon-offset must be [x, y]".into())),
+    };
+    Ok(Some(IconLayout {
+        image: Expr::parse(image).map_err(|e| fail(format!("icon-image: {e}")))?,
+        size: expr(layout, "icon-size", json!(1))?,
+        anchor: Anchor::parse(anchor).ok_or_else(|| fail(format!("icon-anchor {anchor:?}")))?,
+        offset,
+        opacity: expr(&layer.paint, "icon-opacity", json!(1))?,
+        color: expr(&layer.paint, "icon-color", json!("#000000"))?,
+        allow_overlap: match layout.get("icon-allow-overlap") {
+            None => false,
+            Some(v) => {
+                v.as_bool().ok_or_else(|| fail("icon-allow-overlap must be a boolean".into()))?
+            }
+        },
+        sprite: sprite.clone(),
+    }))
+}
+
+/// The style's `sprite`: a local path (relative to the style file), without extension.
+fn load_sprite(value: &Json, base: Option<&Path>) -> Result<Arc<Sprite>, StyleError> {
+    let reference = value.as_str().ok_or_else(|| {
+        StyleError::SpriteRef("only a single sprite path is supported (not an array)".into())
+    })?;
+    if reference.contains("://") {
+        return Err(StyleError::SpriteRef(format!(
+            "{reference}: remote sprites are not fetched; point `sprite` at local files"
+        )));
+    }
+    let path = Path::new(reference);
+    let path = match base {
+        _ if path.is_absolute() => path.to_owned(),
+        Some(dir) => dir.join(path),
+        None => {
+            return Err(StyleError::SpriteRef(format!(
+                "{reference} is relative but the style was not loaded from a file"
+            )));
+        }
+    };
+    Ok(Arc::new(Sprite::load(&path)?))
+}
+
 impl Style {
     pub fn load(path: &Path) -> Result<Self, StyleError> {
         let text = std::fs::read_to_string(path)
             .map_err(|source| StyleError::Read { path: path.display().to_string(), source })?;
-        Self::parse(&text)
+        Self::parse_at(&text, path.parent())
     }
 
+    #[cfg(test)]
     pub fn parse(text: &str) -> Result<Self, StyleError> {
+        Self::parse_at(text, None)
+    }
+
+    /// Parse a style whose relative `sprite` path resolves against `base`.
+    pub fn parse_at(text: &str, base: Option<&Path>) -> Result<Self, StyleError> {
         let raw: RawStyle = serde_json::from_str(text)?;
         (raw.version == 8).ok_or(StyleError::Version)?;
+        let sprite = raw.sprite.as_ref().map(|s| load_sprite(s, base)).transpose()?;
         let mut background = None;
         let mut layers = Vec::new();
         for layer in raw.layers {
@@ -325,7 +428,7 @@ impl Style {
                     stroke_color: prop("circle-stroke-color", json!("#000000"))?,
                     stroke_width: prop("circle-stroke-width", json!(0))?,
                 },
-                "symbol" => Paint::Symbol(Box::new(symbol(&layer, &fail)?)),
+                "symbol" => Paint::Symbol(Box::new(symbol(&layer, sprite.as_ref(), &fail)?)),
                 other => return Err(fail(format!("layer type `{other}` is not supported"))),
             };
             let source = layer.source.ok_or_else(|| fail("missing `source`".into()))?;

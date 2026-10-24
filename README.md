@@ -267,7 +267,7 @@ Styling uses a [MapLibre style](https://maplibre.org/maplibre-style-spec/) (`[wm
 Each source name is a planisphere layer id, and `source-layer` is the MVT layer inside it.
 Without a style file every layer gets an automatic one. The supported subset:
 
-- **Layer types:** `background`, `fill`, `line`, `circle`, `symbol` (text only)
+- **Layer types:** `background`, `fill`, `line`, `circle`, `symbol` (text and icons)
 - **Expressions:** `get`, `has`, `geometry-type`, `zoom`, comparisons, `all`, `any`, `!`, `case`,
   `match`, `coalesce`, `to-number`, `to-string`, `concat`, `upcase`, `downcase`, `step`,
   `interpolate` (`linear`, `exponential`)
@@ -296,7 +296,20 @@ Placement:
 
 `text-font` is ignored. The bundled font is Noto Sans (Latin, Greek, Cyrillic; SIL OFL);
 point `[wms] font` at another TrueType/OpenType file for other scripts. There is no text
-shaping, so scripts that need it (Arabic, Indic) render unjoined. Icons are rejected.
+shaping, so scripts that need it (Arabic, Indic) render unjoined.
+
+**Icons** come from the style's `sprite`: a local path without extension, resolved
+relative to the style file, naming `<path>.json` and `<path>.png` (MapLibre's sprite
+format). Remote sprite URLs aren't fetched.
+
+- **Properties:** `icon-image` (an expression, so `match` or `step` can pick an icon
+  per feature), `icon-size`, `icon-anchor`, `icon-offset`, `icon-opacity` and
+  `icon-allow-overlap`. SDF icons are tinted with `icon-color`.
+- **With text:** a symbol can have an icon, text, or both. With both, they're placed
+  together, so both fit or neither is drawn.
+- **Limits:** icons need `symbol-placement: point`.
+- **Legends:** legends show icons, one row per class when `icon-image` depends on a
+  property.
 
 Unsupported style syntax is rejected at startup, naming the layer. See
 [`dev/style.json`](dev/style.json) for an example.
@@ -308,7 +321,6 @@ the zoom; otherwise the legend is drawn at zoom 10. `WIDTH`/`HEIGHT` size the sw
 and `TRANSPARENT` and `BGCOLOR` work as in `GetMap`. Each layer's style advertises its
 legend through `LegendURL`, which QGIS and web clients pick up.
 
-Not yet: icons.
 
 ## Configuration
 

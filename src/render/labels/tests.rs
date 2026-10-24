@@ -55,7 +55,10 @@ fn candidates_need_text_and_an_anchor_inside_the_tile() {
     let inside = candidates_for(&s, &feature(Geometry::Point(Point::new(1600.0, 1600.0)), "Bern"))
         .pop()
         .expect("candidate");
-    assert_eq!((inside.text.as_str(), inside.place), ("BERN", Place::Point((100.0, 100.0))));
+    assert_eq!(
+        (inside.text.as_deref(), inside.place),
+        (Some("BERN"), Place::Point((100.0, 100.0)))
+    );
     assert!(
         candidates_for(&s, &feature(Geometry::Point(Point::new(-5.0, 100.0)), "buffer")).is_empty()
     );
@@ -66,7 +69,8 @@ fn candidates_need_text_and_an_anchor_inside_the_tile() {
 
 fn label(text: &str, at: (f32, f32), symbol: &Symbol) -> Candidate {
     Candidate {
-        text: text.into(),
+        text: Some(text.into()),
+        icon: None,
         place: Place::Point(at),
         size: 16.0,
         color: Color::rgb(0, 0, 0),
@@ -203,4 +207,72 @@ fn vertical_line_labels_read_bottom_to_top_either_way() {
     place(&mut b, &font, &[line_label("Street 104", down, 130.0, &s)]);
     assert!(inked(&a) > 0);
     assert!(a.data() == b.data(), "same reading direction whichever way the line was drawn");
+}
+
+fn icon_candidates(layout: &serde_json::Value, name: &str) -> Vec<Candidate> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    crate::style::sprite::test_support::write_sprite(dir.path());
+    let text = json!({"version": 8, "sprite": "sprite", "layers": [{"id": "s", "type": "symbol",
+        "source": "a", "source-layer": "a", "layout": layout, "paint": {"icon-color": "#0000c8"}}]})
+    .to_string();
+    let style = Style::parse_at(&text, Some(dir.path())).expect("style");
+    let Paint::Symbol(symbol) = &style.layers[0].paint else { unreachable!() };
+    candidates_for(symbol, &feature(Geometry::Point(Point::new(1600.0, 1600.0)), name))
+}
+
+fn coloured(pixmap: &Pixmap, test: impl Fn(u8, u8, u8) -> bool) -> usize {
+    pixmap
+        .pixels()
+        .iter()
+        .map(tiny_skia::PremultipliedColorU8::demultiply)
+        .filter(|p| p.alpha() > 200 && test(p.red(), p.green(), p.blue()))
+        .count()
+}
+
+#[test]
+fn icons_draw_at_the_anchor_and_collide() {
+    let font = LabelFont::bundled();
+    let found = icon_candidates(&json!({"icon-image": "square", "icon-size": 2}), "x");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].text.is_none());
+    let mut one = Pixmap::new(200, 200).expect("pixmap");
+    place(&mut one, &font, &found);
+    // 12 px icon at size 2 is 24 x 24, centred on (100, 100).
+    let red = coloured(&one, |r, g, b| r > 200 && g < 40 && b < 40);
+    assert!((500..=640).contains(&red), "{red} red pixels");
+    assert_eq!(one.pixel(100, 100).expect("centre").red(), 255);
+    assert_eq!(one.pixel(120, 100).expect("outside").alpha(), 0);
+
+    let twice: Vec<_> = found
+        .iter()
+        .chain(&found)
+        .map(|c| Candidate {
+            icon: c.icon.clone(),
+            text: None,
+            ..label("", (100.0, 100.0), &c.symbol)
+        })
+        .collect();
+    let mut both = Pixmap::new(200, 200).expect("pixmap");
+    place(&mut both, &font, &twice);
+    assert_eq!(
+        coloured(&both, |r, g, b| r > 200 && g < 40 && b < 40),
+        red,
+        "the second icon collides"
+    );
+}
+
+#[test]
+fn sdf_icons_take_icon_color_and_names_come_from_expressions() {
+    let font = LabelFont::bundled();
+    let layout = json!({"icon-image": ["match", ["get", "name"], "depot", "dot", ""], "text-field": ["get", "name"],
+        "text-anchor": "top", "text-offset": [0, 1]});
+    assert!(icon_candidates(&layout, "warehouse")[0].icon.is_none(), "no icon for other names");
+    let found = icon_candidates(&layout, "depot");
+    let mut pixmap = Pixmap::new(200, 200).expect("pixmap");
+    place(&mut pixmap, &font, &found);
+    assert!(coloured(&pixmap, |r, _, b| r < 30 && b > 170) > 20, "tinted SDF dot");
+    assert!(
+        inked(&pixmap) > coloured(&pixmap, |r, _, b| r < 30 && b > 170),
+        "plus the text below it"
+    );
 }
