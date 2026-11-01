@@ -141,6 +141,19 @@ fn label(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
+fn admission(out: &mut String, status: &Status) {
+    let a = &status.admission;
+    family(
+        out,
+        "planisphere_tile_concurrency_limit",
+        "gauge",
+        "Adaptive (AIMD) limit on tile queries running at once.",
+    );
+    line(out, "planisphere_tile_concurrency_limit", u64::from(a.limit));
+    family(out, "planisphere_tile_queries_in_flight", "gauge", "Tile queries running now.");
+    line(out, "planisphere_tile_queries_in_flight", u64::from(a.in_flight));
+}
+
 pub fn render(status: &Status, timings: &LayerTimings) -> String {
     let mut out = String::new();
     let t = &status.tiles;
@@ -152,6 +165,7 @@ pub fn render(status: &Status, timings: &LayerTimings) -> String {
         ("client_error", t.client_error),
         ("server_error", t.server_error),
         ("circuit_rejected", t.circuit_rejected),
+        ("shed", t.shed),
     ] {
         line(&mut out, &format!("planisphere_tiles_total{{outcome=\"{outcome}\"}}"), n);
     }
@@ -162,6 +176,8 @@ pub fn render(status: &Status, timings: &LayerTimings) -> String {
         "Requests refused by the rate limiter.",
     );
     line(&mut out, "planisphere_rate_limited_total", t.rate_limited);
+
+    admission(&mut out, status);
 
     let c = &status.cache;
     family(

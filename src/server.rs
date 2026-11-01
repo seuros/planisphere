@@ -68,6 +68,8 @@ pub struct App {
     pub font: crate::render::text::LabelFont,
     /// `MapLibre` glyph ranges rendered from `font` so far.
     pub glyph_cache: crate::fonts::GlyphCache,
+    /// How many tile queries run at once, and who waits (AIMD + `CoDel`).
+    pub admission: crate::admission::Admission,
 }
 
 impl App {
@@ -81,9 +83,20 @@ impl App {
         claims: Option<&Claims>,
     ) -> Result<Bytes, AppError> {
         let fetch = async {
+            let permit = self.admission.acquire().await.map_err(|refused| {
+                Stats::bump(&self.stats.tiles_shed);
+                tracing::debug!(layer = layer.id, %refused, "tile query shed");
+                AppError::Unavailable {
+                    reason: crate::admission::SHED_REASON,
+                    retry_after_secs: self.retry_after_secs,
+                }
+            })?;
             let started = Instant::now();
             let fetched =
                 self.breaker.call(|| fetch_tile(&self.pool, layer, z, x, y, query, claims)).await;
+            permit.finish(
+                matches!(&fetched, Err(CircuitError::Execution(e)) if crate::db::overloaded(e)),
+            );
             if !matches!(
                 fetched,
                 Err(CircuitError::Open { .. }
@@ -421,14 +434,20 @@ pub async fn render_tile(
     let result = render_tile_inner(app, layer, zxy, query, if_none_match, claims).await;
     let stats = &app.stats;
     let counter = match &result {
-        Ok(r) if r.status() == StatusCode::NO_CONTENT => &stats.tiles_empty,
-        Ok(r) if r.status() == StatusCode::NOT_MODIFIED => &stats.tiles_not_modified,
-        Ok(_) => &stats.tiles_ok,
-        Err(AppError::Unavailable { .. }) => &stats.circuit_rejected,
-        Err(AppError::Db(_) | AppError::Internal(_)) => &stats.tiles_server_error,
-        Err(_) => &stats.tiles_client_error,
+        Ok(r) if r.status() == StatusCode::NO_CONTENT => Some(&stats.tiles_empty),
+        Ok(r) if r.status() == StatusCode::NOT_MODIFIED => Some(&stats.tiles_not_modified),
+        Ok(_) => Some(&stats.tiles_ok),
+        // Already counted as shed by `App::tile`, which WMS shares.
+        Err(AppError::Unavailable { reason, .. }) if *reason == crate::admission::SHED_REASON => {
+            None
+        }
+        Err(AppError::Unavailable { .. }) => Some(&stats.circuit_rejected),
+        Err(AppError::Db(_) | AppError::Internal(_)) => Some(&stats.tiles_server_error),
+        Err(_) => Some(&stats.tiles_client_error),
     };
-    Stats::bump(counter);
+    if let Some(counter) = counter {
+        Stats::bump(counter);
+    }
     result
 }
 

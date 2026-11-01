@@ -8,7 +8,8 @@ replacement for `mapserv`-style CGI servers. No mapfiles, no GDAL, no GUI.
 - **OGC API - Tiles** with the `WebMercatorQuad` tile matrix set (passes the OGC conformance suite)
 - **WMS 1.3.0 / 1.1.1** `GetMap` (PNG, PNG8, JPEG) with labels, and `GetFeatureInfo`,
   rendered server-side and styled with a MapLibre style (passes the OGC WMS 1.3.0 suite)
-- **Resilient**: circuit breaker around PostGIS, startup backoff, per-client rate limits
+- **Resilient**: adaptive concurrency with queue shedding, circuit breaker around PostGIS,
+  startup backoff, per-client rate limits
 - **Observable**: live `/status` dashboard, readiness probe, and an admin MCP endpoint
 - **PostgreSQL 18 + PostGIS 3.6 only**: no compatibility layers for older versions
 
@@ -348,6 +349,8 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | `database.statement_timeout_ms` | 10000 | per connection; 0 disables |
 | `database.connect_attempts` | 10 | `serve` retries startup with exponential backoff |
 | `database.breaker.*` | 5 failures / 30 s, open 10 s | trips only on database-health errors |
+| `tiles.queue_target_ms`, `queue_interval_ms` | 50, 500 | shed tile queries once waits stay above target for a whole interval |
+| `tiles.queue_max_wait_ms` | 2000 | longest any tile query waits for a slot |
 | `tiles.schemas` | `["public"]` | where tile functions are discovered |
 | `rate_limit.requests_per_sec`, `burst` | 50, 100 | per client IP; 0 disables |
 | `rate_limit.trust_x_forwarded_for` | false | enable only behind a proxy that sets it |
@@ -421,6 +424,25 @@ includes:
 - catalog reloads and generation;
 - `planisphere_tile_db_seconds{layer}`, a histogram of database time per layer (cache
   misses only).
+
+### Admission control
+
+How many tile queries run at once is learned, not configured
+([shed-machines](https://crates.io/crates/shed-machines)):
+
+- **The limit** starts at one query per pooled connection. It grows by one each time a
+  query succeeds with every slot busy, up to `database.breaker.max_concurrency`
+  (default 4 per pooled connection). It drops to three quarters on overload: a pool
+  wait timeout, a statement timeout, or a lost connection. Latency alone doesn't move
+  it, because layers legitimately differ a hundredfold.
+- **Requests over the limit wait** instead of failing, because a map view asks for dozens
+  of tiles at once and MapLibre doesn't retry a refused tile. CoDel watches those waits:
+  a burst passes, but once waits stay above `tiles.queue_target_ms` for a whole
+  `tiles.queue_interval_ms`, requests are shed with `503` and `Retry-After`. No request
+  waits longer than `tiles.queue_max_wait_ms`.
+- **Visibility:** `/status` and `/metrics` show the limit, the queries running and the
+  count shed (`planisphere_tile_concurrency_limit`,
+  `planisphere_tile_queries_in_flight`, `planisphere_tiles_total{outcome="shed"}`).
 
 Tile queries slower than `tiles.slow_ms` (default 1000 ms) are logged with the layer and
 z/x/y.

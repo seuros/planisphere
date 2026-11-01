@@ -1,3 +1,4 @@
+mod admission;
 mod auth;
 mod aws;
 mod cache;
@@ -97,6 +98,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         "planisphere starting"
     );
     let stats = std::sync::Arc::new(status::Stats::default());
+    let admission = admission(&config);
     let app = server::App {
         pool,
         catalog: catalog::Live::new(catalog, source),
@@ -113,6 +115,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         wms: config.wms.clone(),
         font,
         glyph_cache: crate::fonts::GlyphCache::default(),
+        admission,
     };
     let rate_limit = ratelimit::RateLimitLayer::from_config(&config.rate_limit, stats);
     if rate_limit.is_none() {
@@ -150,4 +153,18 @@ fn print_check(
             println!("  {:<18} note: {note}", "");
         }
     }
+}
+
+/// Start at one tile query per pooled connection; AIMD moves it up to the bulkhead.
+fn admission(config: &Config) -> admission::Admission {
+    let ms = std::time::Duration::from_millis;
+    let ceiling = u32::try_from(db::max_concurrency(&config.database)).unwrap_or(u32::MAX);
+    let initial = u32::try_from(config.database.pool_size).unwrap_or(u32::MAX);
+    admission::Admission::new(
+        initial,
+        ceiling,
+        ms(config.tiles.queue_target_ms),
+        ms(config.tiles.queue_interval_ms),
+        ms(config.tiles.queue_max_wait_ms),
+    )
 }

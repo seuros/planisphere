@@ -95,13 +95,19 @@ pub fn pool(config: &DatabaseConfig, iam: Option<Arc<iam::IamAuth>>) -> Result<P
         .map_err(DbError::Pool)
 }
 
+/// Most tile queries allowed at once: `database.breaker.max_concurrency`, else 4 per
+/// pooled connection. The breaker's bulkhead and the admission limit's ceiling.
+pub const fn max_concurrency(config: &DatabaseConfig) -> usize {
+    match config.breaker.max_concurrency {
+        0 => config.pool_size.saturating_mul(4),
+        n => n,
+    }
+}
+
 /// Breaker around tile queries. Trips only on database-health failures; see [`trips_breaker`].
 pub fn breaker(config: &DatabaseConfig) -> AsyncCircuitBreaker {
     let breaker = &config.breaker;
-    let max_concurrency = match breaker.max_concurrency {
-        0 => config.pool_size.saturating_mul(4),
-        n => n,
-    };
+    let max_concurrency = max_concurrency(config);
     AsyncCircuitBreaker::builder("postgis")
         .failure_threshold(breaker.failure_threshold)
         .failure_window_secs(breaker.window_secs)
@@ -116,6 +122,16 @@ pub fn breaker(config: &DatabaseConfig) -> AsyncCircuitBreaker {
         .on_half_open(|name| tracing::info!(circuit = name, "circuit half-open: probing database"))
         .on_close(|name| tracing::info!(circuit = name, "circuit closed: database healthy"))
         .build_async()
+}
+
+/// Does this error say the database is overloaded, so fewer queries should run at once?
+/// Pool wait and statement timeouts count, and so does everything that trips the breaker.
+pub fn overloaded(error: &DbError) -> bool {
+    match error {
+        DbError::Acquire(PoolError::Timeout(_)) => true,
+        DbError::Query(e) if e.code().is_some_and(|c| c.code() == "57014") => true,
+        other => trips_breaker(other),
+    }
 }
 
 /// Does this error say the database (not the query) is unhealthy?

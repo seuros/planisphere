@@ -172,6 +172,12 @@ pub struct TilesConfig {
     pub cache_ttl_secs: u64,
     /// Log tile queries slower than this (milliseconds).
     pub slow_ms: u64,
+    /// Tile queries waiting for a slot longer than this, for a whole `queue_interval_ms`,
+    /// start being shed with 503 (`CoDel`).
+    pub queue_target_ms: u64,
+    pub queue_interval_ms: u64,
+    /// No tile query waits for a slot longer than this.
+    pub queue_max_wait_ms: u64,
 }
 
 impl Default for TilesConfig {
@@ -182,6 +188,9 @@ impl Default for TilesConfig {
             cache_max_mb: 256,
             cache_ttl_secs: 3600,
             slow_ms: 1000,
+            queue_target_ms: 50,
+            queue_interval_ms: 500,
+            queue_max_wait_ms: 2000,
         }
     }
 }

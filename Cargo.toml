@@ -43,6 +43,7 @@ rustls-native-certs = "0.8.5"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+shed-machines = "0.1.0"
 thiserror = "2.0.21"
 throttle-machines = "0.3.0"
 tiny-skia = "0.12.0"

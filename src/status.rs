@@ -20,6 +20,8 @@ pub struct Stats {
     pub tiles_client_error: AtomicU64,
     pub tiles_server_error: AtomicU64,
     pub circuit_rejected: AtomicU64,
+    /// Tile queries refused by admission control (queue backed up).
+    pub tiles_shed: AtomicU64,
     pub rate_limited: AtomicU64,
     /// Reloads that changed the catalog.
     pub reloads: AtomicU64,
@@ -41,6 +43,7 @@ impl Default for Stats {
             tiles_client_error: AtomicU64::new(0),
             tiles_server_error: AtomicU64::new(0),
             circuit_rejected: AtomicU64::new(0),
+            tiles_shed: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
             reloads: AtomicU64::new(0),
             event_streams: AtomicU64::new(0),
@@ -78,6 +81,8 @@ pub struct Status {
     pub event_streams: u64,
     pub events_delivered: u64,
     pub cache: CacheStatus,
+    /// Tile query concurrency: the AIMD limit, queries running, total shed.
+    pub admission: crate::admission::AdmissionStatus,
     pub layers: Vec<LayerStatus>,
     pub extensions: Vec<crate::extensions::Extension>,
 }
@@ -107,6 +112,8 @@ pub struct TileCounts {
     pub client_error: u64,
     pub server_error: u64,
     pub circuit_rejected: u64,
+    /// Refused by admission control: the tile queue stayed backed up.
+    pub shed: u64,
     pub rate_limited: u64,
     pub avg_db_ms: Option<f64>,
 }
@@ -144,6 +151,7 @@ pub fn snapshot(app: &App) -> Status {
             client_error: load(&s.tiles_client_error),
             server_error: load(&s.tiles_server_error),
             circuit_rejected: load(&s.circuit_rejected),
+            shed: load(&s.tiles_shed),
             rate_limited: load(&s.rate_limited),
             avg_db_ms,
         },
@@ -152,6 +160,7 @@ pub fn snapshot(app: &App) -> Status {
         reloads: load(&s.reloads),
         event_streams: load(&s.event_streams),
         events_delivered: load(&s.events_delivered),
+        admission: app.admission.status(),
         cache: {
             let (entries, bytes) = app.cache.entries();
             CacheStatus {
@@ -226,7 +235,8 @@ pub fn render(status: &Status) -> String {
     <div class="card {err_class}"><h2>errors</h2><b>{errors}</b><small>{ce} client · {se} server</small></div>
     <div class="card"><h2>tile cache</h2><b>{hit_rate}</b><small>hit rate · {entries} tiles · {cache_mb} MB</small></div>
     <div class="card"><h2>live events</h2><b>{streams}</b><small>streams · {delivered} delivered</small></div>
-    <div class="card {shed_class}"><h2>shed</h2><b>{shed}</b><small>{cr} circuit · {rl} rate limit</small></div>
+    <div class="card"><h2>tile queries</h2><b>{in_flight_q}/{limit_q}</b><small>running · adaptive limit</small></div>
+    <div class="card {shed_class}"><h2>shed</h2><b>{shed}</b><small>{cr} circuit · {sq} queue · {rl} rate limit</small></div>
   </section>
   <table><thead><tr><th>layer</th><th>function</th><th>zoom</th></tr></thead><tbody>{layers}</tbody></table>
   <table><thead><tr><th>extension</th><th>state</th><th>version</th><th>use</th></tr></thead><tbody>{extensions}</tbody></table>
@@ -243,9 +253,12 @@ pub fn render(status: &Status) -> String {
         err_class = if t.server_error > 0 { "bad" } else { "" },
         ce = t.client_error,
         se = t.server_error,
-        shed = t.circuit_rejected + t.rate_limited,
-        shed_class = if t.circuit_rejected + t.rate_limited > 0 { "warn" } else { "" },
+        shed = t.circuit_rejected + t.shed + t.rate_limited,
+        shed_class = if t.circuit_rejected + t.shed + t.rate_limited > 0 { "warn" } else { "" },
         cr = t.circuit_rejected,
+        sq = t.shed,
+        in_flight_q = status.admission.in_flight,
+        limit_q = status.admission.limit,
         rl = t.rate_limited,
         version = status.version,
         uptime = format_uptime(status.uptime_secs),
