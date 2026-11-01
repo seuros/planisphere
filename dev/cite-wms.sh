@@ -59,6 +59,10 @@ EOF
 server=$!
 trap 'kill $server 2>/dev/null || true' EXIT
 for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$port/ready" >/dev/null && break; sleep 1; done
+if ! curl -sf "http://127.0.0.1:$port/ready" | grep -q database_circuit; then
+  echo "planisphere is not answering on port $port (is something else using it?); see $out/planisphere-wms.log" >&2
+  exit 1
+fi
 
 if ! docker ps --format '{{.Names}}' | grep -qx ets-wms13; then
   docker run -d --rm --name ets-wms13 --platform linux/amd64 -p 8082:8080 \
