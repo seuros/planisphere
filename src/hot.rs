@@ -22,7 +22,7 @@ struct TileKey {
 
 #[derive(Debug, Default)]
 pub struct HotTiles {
-    /// Layer ids by index: keys must be `Copy`, and layers are few.
+    /// Layer ids by index, so recording a request never allocates a key.
     layers: RwLock<Vec<String>>,
     /// Boxed: 64 inline slots would make every `App` move a few kilobytes.
     hitters: Mutex<Box<HeavyHitters<TileKey, SLOTS>>>,
