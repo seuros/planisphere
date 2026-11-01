@@ -149,6 +149,13 @@ fn label(value: &str) -> String {
 }
 
 fn admission(out: &mut String, status: &Status) {
+    family(
+        out,
+        "planisphere_listener_connected",
+        "gauge",
+        "1 while the LISTEN connection for reloads and live events is up.",
+    );
+    line(out, "planisphere_listener_connected", u64::from(status.listener_connected));
     let a = &status.admission;
     family(
         out,

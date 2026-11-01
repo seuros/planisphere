@@ -72,6 +72,7 @@ async fn listen(app: Arc<App>, config: Listener, guard: ShutdownGuard) {
             () = guard.cancelled() => return,
             session = listen_once(&app, &config, attempt > 0) => session,
         };
+        app.stats.listener_connected.store(false, std::sync::atomic::Ordering::Relaxed);
         match session {
             Ok(()) => attempt = 0,
             Err(error) => {
@@ -149,6 +150,7 @@ where
     });
     client.batch_execute(&format!("LISTEN {CHANNEL}; LISTEN {}", events::CHANNEL)).await?;
     tracing::info!(channels = ?[CHANNEL, events::CHANNEL], "listening for catalog and data changes");
+    app.stats.listener_connected.store(true, std::sync::atomic::Ordering::Relaxed);
     if resumed {
         // Notifications sent while disconnected are lost; catch up once.
         reload(app, "listener reconnected").await;

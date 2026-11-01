@@ -2,7 +2,7 @@
 //! the `/status` Datastar panel (and later the MCP tools) render.
 
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -22,6 +22,8 @@ pub struct Stats {
     pub circuit_rejected: AtomicU64,
     /// Tile queries refused by admission control (queue backed up).
     pub tiles_shed: AtomicU64,
+    /// The `LISTEN` connection behind hot reload and live events is up.
+    pub listener_connected: AtomicBool,
     pub rate_limited: AtomicU64,
     /// Reloads that changed the catalog.
     pub reloads: AtomicU64,
@@ -44,6 +46,7 @@ impl Default for Stats {
             tiles_server_error: AtomicU64::new(0),
             circuit_rejected: AtomicU64::new(0),
             tiles_shed: AtomicU64::new(0),
+            listener_connected: AtomicBool::new(false),
             rate_limited: AtomicU64::new(0),
             reloads: AtomicU64::new(0),
             event_streams: AtomicU64::new(0),
@@ -78,6 +81,8 @@ pub struct Status {
     /// Seconds since the current catalog was loaded.
     pub catalog_age_secs: u64,
     pub reloads: u64,
+    /// Hot reload and live events depend on this connection; tiles do not.
+    pub listener_connected: bool,
     pub event_streams: u64,
     pub events_delivered: u64,
     pub cache: CacheStatus,
@@ -158,6 +163,7 @@ pub fn snapshot(app: &App) -> Status {
         catalog_generation: catalog.generation,
         catalog_age_secs: catalog.loaded_at.elapsed().map_or(0, |d| d.as_secs()),
         reloads: load(&s.reloads),
+        listener_connected: s.listener_connected.load(Ordering::Relaxed),
         event_streams: load(&s.event_streams),
         events_delivered: load(&s.events_delivered),
         admission: app.admission.status(),
@@ -234,7 +240,7 @@ pub fn render(status: &Status) -> String {
     <div class="card"><h2>avg db time</h2><b>{avg}</b></div>
     <div class="card {err_class}"><h2>errors</h2><b>{errors}</b><small>{ce} client · {se} server</small></div>
     <div class="card"><h2>tile cache</h2><b>{hit_rate}</b><small>hit rate · {entries} tiles · {cache_mb} MB</small></div>
-    <div class="card"><h2>live events</h2><b>{streams}</b><small>streams · {delivered} delivered</small></div>
+    <div class="card {listener_class}"><h2>live events</h2><b>{streams}</b><small>streams · {delivered} delivered · listener {listener}</small></div>
     <div class="card"><h2>tile queries</h2><b>{in_flight_q}/{limit_q}</b><small>running · adaptive limit</small></div>
     <div class="card {shed_class}"><h2>shed</h2><b>{shed}</b><small>{cr} circuit · {sq} queue · {rl} rate limit</small></div>
   </section>
@@ -264,6 +270,8 @@ pub fn render(status: &Status) -> String {
         uptime = format_uptime(status.uptime_secs),
         generation = status.catalog_generation,
         streams = status.event_streams,
+        listener = if status.listener_connected { "up" } else { "down" },
+        listener_class = if status.listener_connected { "" } else { "warn" },
         hit_rate = hit_rate(&status.cache),
         entries = status.cache.entries,
         cache_mb = format_mb(status.cache.bytes),

@@ -420,7 +420,8 @@ includes:
 - tile requests by outcome;
 - cache hits, misses, entries and bytes;
 - circuit state and pool use;
-- open event streams and delivered events;
+- open event streams and delivered events, and whether the `LISTEN` connection behind them
+  and hot reload is up (`planisphere_listener_connected`);
 - catalog reloads and generation;
 - `planisphere_tile_db_seconds{layer}`, a histogram of database time per layer (cache
   misses only).
