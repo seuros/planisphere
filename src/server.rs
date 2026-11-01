@@ -66,6 +66,8 @@ pub struct App {
     pub wms: WmsConfig,
     /// Label font, loaded once at startup.
     pub font: crate::render::text::LabelFont,
+    /// `MapLibre` glyph ranges rendered from `font` so far.
+    pub glyph_cache: crate::fonts::GlyphCache,
 }
 
 impl App {
@@ -255,6 +257,7 @@ pub async fn serve(
         .with_get("/functions/{name}", crate::functions::get)
         .with_post("/functions/{name}", crate::functions::post)
         .with_get("/assets/datastar.js", DatastarScript::default())
+        .with_get("/fonts/{fontstack}/{range}.pbf", crate::fonts::glyphs)
         .with_get("/tiles", list_layers)
         .with_get("/tiles/{layer}.json", tilejson)
         .with_get("/tiles/{layer}/{z}/{x}/{y}.mvt", tile)

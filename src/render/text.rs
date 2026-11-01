@@ -59,6 +59,11 @@ pub struct Laid {
 }
 
 impl LabelFont {
+    /// The underlying font, for glyph ranges.
+    pub const fn arc(&self) -> &FontArc {
+        &self.0
+    }
+
     pub fn bundled() -> Self {
         Self(FontArc::try_from_slice(BUNDLED).expect("bundled font parses"))
     }

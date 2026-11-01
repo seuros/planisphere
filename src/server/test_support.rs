@@ -52,5 +52,6 @@ pub fn app_with(catalog: Catalog) -> App {
         cache_max_age_secs: 0,
         wms: crate::config::WmsConfig::default(),
         font: crate::render::text::LabelFont::bundled(),
+        glyph_cache: crate::fonts::GlyphCache::default(),
     }
 }

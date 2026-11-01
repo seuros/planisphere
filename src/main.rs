@@ -7,6 +7,7 @@ mod db;
 mod errors;
 mod events;
 mod extensions;
+mod fonts;
 mod functions;
 mod layers;
 mod markup;
@@ -107,6 +108,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         cache_max_age_secs: config.tiles.cache_max_age_secs,
         wms: config.wms.clone(),
         font,
+        glyph_cache: crate::fonts::GlyphCache::default(),
     };
     let rate_limit = ratelimit::RateLimitLayer::from_config(&config.rate_limit, stats);
     if rate_limit.is_none() {

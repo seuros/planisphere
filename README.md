@@ -228,6 +228,7 @@ what is installed, what could be, and version caveats. For example, pgRouting 4.
 | `/tiles` | layer list |
 | `/tiles/{layer}.json` | TileJSON 3.0 |
 | `/tiles/{layer}/{z}/{x}/{y}.mvt` | vector tile |
+| `/fonts/{fontstack}/{start}-{end}.pbf` | MapLibre glyph range, generated from the label font |
 | `/`, `/conformance`, `/api` | OGC API landing page, conformance classes, OpenAPI 3.0 |
 | `/collections/{layer}/tiles/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}` | OGC API tile |
 | `/tileMatrixSets/WebMercatorQuad` | tile matrix set definition (OGC 17-083r4) |
@@ -310,6 +311,17 @@ format). Remote sprite URLs aren't fetched.
 - **Limits:** icons need `symbol-placement: point`.
 - **Legends:** legends show icons, one row per class when `icon-image` depends on a
   property.
+
+**Glyphs for MapLibre clients:** planisphere serves the label font as MapLibre glyph
+ranges, so client-side styles can draw text without a font CDN:
+
+```json
+"glyphs": "https://maps.example.com/fonts/{fontstack}/{range}.pbf"
+```
+
+Every fontstack name gets the same font: `[wms] font`, else the bundled Noto Sans.
+The glyphs are signed distance fields made the way MapLibre's TinySDF makes them.
+Each range is rendered once and cached for the life of the process.
 
 Unsupported style syntax is rejected at startup, naming the layer. See
 [`dev/style.json`](dev/style.json) for an example.
