@@ -6,6 +6,8 @@
 services:
   postgis:
     image: ghcr.io/seuros/postgis-with-extensions:18
+    # pg_stat_statements is preloaded on Amazon RDS by default; do the same here.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_cron,pg_stat_statements"]
     environment:
       POSTGRES_USER: planisphere
       POSTGRES_PASSWORD: planisphere

@@ -35,6 +35,40 @@ impl Histogram {
         self.sum_micros.fetch_add(micros, Ordering::Relaxed);
     }
 
+    /// Count, mean and estimated quantiles; `None` before the first observation.
+    pub fn summary(&self) -> Option<Summary> {
+        let count = self.count.load(Ordering::Relaxed);
+        if count == 0 {
+            return None;
+        }
+        let counts: Vec<u64> = self.buckets.iter().map(|b| b.load(Ordering::Relaxed)).collect();
+        // A quantile is reported as the upper bound of the bucket holding it, as Prometheus'
+        // histogram_quantile would at worst; past the last bucket it is unknown.
+        let quantile = |q: f64| {
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "rank of a count"
+            )]
+            let rank = ((q * count as f64).ceil() as u64).max(1);
+            let mut seen = 0;
+            BUCKETS.iter().zip(&counts).find_map(|(bound, n)| {
+                seen += n;
+                (seen >= rank).then_some(bound * 1000.0)
+            })
+        };
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds as a float")]
+        let mean_ms = self.sum_micros.load(Ordering::Relaxed) as f64 / count as f64 / 1000.0;
+        Some(Summary {
+            count,
+            mean_ms,
+            p50_ms: quantile(0.5),
+            p95_ms: quantile(0.95),
+            p99_ms: quantile(0.99),
+        })
+    }
+
     /// `_bucket` lines are cumulative, as Prometheus requires.
     fn write(&self, out: &mut String, name: &str, labels: &str) {
         let mut cumulative = 0;
@@ -49,6 +83,17 @@ impl Histogram {
         writeln!(out, "{name}_sum{{{labels}}} {sum}").expect("writing to a String cannot fail");
         line(out, &format!("{name}_count{{{labels}}}"), count);
     }
+}
+
+/// Tile database time as seen by planisphere. Quantiles are bucket upper bounds in
+/// milliseconds; `None` means beyond the largest bucket (5 s).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct Summary {
+    pub count: u64,
+    pub mean_ms: f64,
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
 }
 
 /// Database time per layer, for tiles that reached `PostGIS`.
@@ -66,6 +111,10 @@ impl LayerTimings {
             layers.entry(layer.into()).or_default().clone()
         });
         histogram.observe(elapsed);
+    }
+
+    pub fn summary(&self, layer: &str) -> Option<Summary> {
+        self.layers.read().unwrap_or_else(PoisonError::into_inner).get(layer)?.summary()
     }
 
     fn snapshot(&self) -> Vec<(Arc<str>, Arc<Histogram>)> {

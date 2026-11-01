@@ -4,6 +4,7 @@
 ALTER ROLE planisphere SET search_path = public;
 SET search_path = public;
 CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE SCHEMA IF NOT EXISTS tiles;
 
 DROP TABLE IF EXISTS public.cities;

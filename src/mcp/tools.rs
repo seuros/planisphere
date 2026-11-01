@@ -49,6 +49,22 @@ pub struct LayerInfo {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct LayerStats {
+    /// Whether `pg_stat_statements` had anything on these layers.
+    pg_stat_statements: bool,
+    layers: Vec<LayerStat>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LayerStat {
+    id: String,
+    /// Timings planisphere measured, since it started.
+    served: Option<crate::metrics::Summary>,
+    /// `pg_stat_statements` for this layer's tile query, since its last reset.
+    database: Option<crate::stats::DatabaseStats>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct LayerList {
     pub layers: Vec<LayerInfo>,
 }
@@ -167,6 +183,40 @@ impl Tools {
             source: row.get(0),
         };
         Ok(description)
+    }
+
+    #[mcp_tool(name = "layer_stats", read_only = true, idempotent = true, output = "LayerStats")]
+    /// Per-layer tile performance: planisphere's own database timings since start (count,
+    /// mean, estimated p50/p95/p99), and `PostgreSQL`'s view from `pg_stat_statements`
+    /// (calls, mean, stddev, max, rows, buffer cache hit ratio) when it is installed.
+    /// Slowest layers first.
+    async fn layer_stats(
+        &self,
+        _ctx: Ctx<'_>,
+        _params: Parameters<NoParams>,
+    ) -> Result<LayerStats, ToolError> {
+        let catalog = self.app.catalog.snapshot();
+        let database = crate::stats::database_stats(&self.app.pool, catalog.layers.values())
+            .await
+            .map_err(|e| tool_error(&AppError::Db(e)))?;
+        let mut layers: Vec<LayerStat> = catalog
+            .layers
+            .keys()
+            .map(|id| LayerStat {
+                id: id.clone(),
+                served: self.app.timings.summary(id),
+                database: database.get(id).cloned(),
+            })
+            .collect();
+        let slowness = |l: &LayerStat| {
+            l.database
+                .as_ref()
+                .map(|d| d.mean_ms)
+                .or(l.served.as_ref().map(|s| s.mean_ms))
+                .unwrap_or(0.0)
+        };
+        layers.sort_by(|a, b| slowness(b).total_cmp(&slowness(a)));
+        Ok(LayerStats { pg_stat_statements: !database.is_empty(), layers })
     }
 
     #[mcp_tool(name = "probe_tile", read_only = true, output = "ProbeResult")]

@@ -20,6 +20,7 @@ mod ratelimit;
 mod reload;
 mod render;
 mod server;
+mod stats;
 mod status;
 mod style;
 mod wms;
