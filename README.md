@@ -465,6 +465,27 @@ bundle exec planisphere -c config/planisphere.toml serve
 On other platforms, install the server with `cargo install planisphere` and set
 `PLANISPHERE_EXECUTABLE` to it.
 
+## Performance
+
+`examples/load.rs` drives keep-alive HTTP/1.1 connections at random tiles of one layer:
+
+```sh
+cargo run --release --example load -- http://127.0.0.1:8080 cities 0-6 32 10
+```
+
+Indicative numbers: an 8-core Apple M1, PostgreSQL 18 in Docker on the same machine, 32
+connections, a 16-connection pool, rate limiting off.
+
+| layer | tile cache | throughput | p50 | p99 |
+|---|---|---|---|---|
+| `cities` (points), z0–6 | off | 17,000 req/s | 1.7 ms | 3.9 ms |
+| `hexbins` (generated polygons), z0–5 | off | 1,000 req/s | 31 ms | 51 ms |
+| `cities` | on | 129,000 req/s | 0.23 ms | 0.53 ms |
+| `hexbins` | on | 93,000 req/s | 0.27 ms | 0.58 ms |
+
+Uncached throughput is whatever the tile functions allow: `hexbins` builds its hexagons per
+request. The MCP `layer_stats` tool shows which layer spends where.
+
 ## Development
 
 ```sh
