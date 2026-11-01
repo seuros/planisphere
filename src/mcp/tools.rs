@@ -212,7 +212,7 @@ impl Tools {
             l.database
                 .as_ref()
                 .map(|d| d.mean_ms)
-                .or(l.served.as_ref().map(|s| s.mean_ms))
+                .or_else(|| l.served.as_ref().map(|s| s.mean_ms))
                 .unwrap_or(0.0)
         };
         layers.sort_by(|a, b| slowness(b).total_cmp(&slowness(a)));
