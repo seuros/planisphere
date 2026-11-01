@@ -98,3 +98,14 @@ fn builds_connectors_per_mode() {
     };
     assert!(connector(&client).unwrap().is_some(), "client certificate auth");
 }
+
+#[test]
+fn root_bundles_load_every_certificate() {
+    // RDS ships one PEM bundle of many CAs; the one that matters may be anywhere in it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bundle = dir.path().join("bundle.pem");
+    let pem = |name: &str| std::fs::read_to_string(testdata(name)).expect("pem");
+    std::fs::write(&bundle, pem("other-ca.pem") + &pem("ca.pem")).expect("write");
+    let store = roots(Some(&bundle)).expect("bundle loads");
+    assert_eq!(store.len(), 2);
+}

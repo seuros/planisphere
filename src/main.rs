@@ -1,4 +1,5 @@
 mod auth;
+mod aws;
 mod cache;
 mod catalog;
 mod cli;
@@ -7,6 +8,7 @@ mod db;
 mod errors;
 mod events;
 mod extensions;
+mod fetch;
 mod fonts;
 mod functions;
 mod layers;
@@ -52,7 +54,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     let config = Config::load(&cli.config)
         .with_context(|| format!("loading config {}", cli.config.display()))?;
-    let pool = db::pool(&config.database)?;
+    let iam = db::iam(&config.database)?;
+    let pool = db::pool(&config.database, iam.clone())?;
     let postgis = if serve {
         db::probe_with_retry(&pool, config.database.connect_attempts).await?
     } else {
@@ -115,7 +118,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         tracing::warn!("rate limiting disabled");
     }
     let mcp = config.mcp.enabled.then_some(&config.mcp);
-    let listener = db::listener(&config.database)?;
+    let listener = db::listener(&config.database, iam)?;
     server::serve(app, config.listen, rate_limit, mcp, listener).await
 }
 

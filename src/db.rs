@@ -10,6 +10,7 @@ use tokio_postgres::NoTls;
 
 use crate::config::DatabaseConfig;
 
+pub mod iam;
 pub mod tls;
 
 const MIN_SERVER_VERSION_NUM: i32 = 180_000;
@@ -33,31 +34,57 @@ pub enum DbError {
     PostgresTooOld(i32),
     #[error("PostGIS 3.6+ required, database has {0}")]
     PostgisTooOld(String),
+    #[error(transparent)]
+    Iam(#[from] iam::IamError),
 }
 
-/// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS.
+/// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS and
+/// authentication as the pool.
 #[derive(Clone)]
 pub struct Listener {
     pub config: tokio_postgres::Config,
     pub tls: Option<tokio_postgres_rustls::MakeRustlsConnect>,
+    pub iam: Option<Arc<iam::IamAuth>>,
 }
 
-pub fn listener(config: &DatabaseConfig) -> Result<Listener, DbError> {
+pub fn listener(
+    config: &DatabaseConfig,
+    iam: Option<Arc<iam::IamAuth>>,
+) -> Result<Listener, DbError> {
     let (mut pg, settings) = tls::parse(&config.url)?;
     pg.application_name("planisphere-listener").connect_timeout(CONNECT_TIMEOUT);
-    Ok(Listener { config: pg, tls: tls::connector(&settings)? })
+    Ok(Listener { config: pg, tls: tls::connector(&settings)?, iam })
 }
 
-pub fn pool(config: &DatabaseConfig) -> Result<Pool, DbError> {
+/// IAM token signing for `config`, when `iam_auth` is on.
+pub fn iam(config: &DatabaseConfig) -> Result<Option<Arc<iam::IamAuth>>, DbError> {
+    if !config.iam_auth {
+        return Ok(None);
+    }
+    let (pg, _) = tls::parse(&config.url)?;
+    let auth = iam::IamAuth::new(
+        &pg,
+        config.region.as_deref(),
+        crate::aws::CredentialsProvider::from_env,
+    )?;
+    Ok(Some(Arc::new(auth)))
+}
+
+pub fn pool(config: &DatabaseConfig, iam: Option<Arc<iam::IamAuth>>) -> Result<Pool, DbError> {
     let (mut pg, settings) = tls::parse(&config.url)?;
     pg.application_name("planisphere");
     if config.statement_timeout_ms > 0 {
         pg.options(format!("-c statement_timeout={}", config.statement_timeout_ms));
     }
     let recycling = ManagerConfig { recycling_method: RecyclingMethod::Fast };
-    let manager = match tls::connector(&settings)? {
-        Some(rustls) => Manager::from_config(pg, rustls, recycling),
-        None => Manager::from_config(pg, NoTls, recycling),
+    let manager = match (tls::connector(&settings)?, iam) {
+        (Some(tls), Some(auth)) => {
+            Manager::from_connect(pg, iam::IamConnect { tls, auth }, recycling)
+        }
+        // Config validation requires TLS with IAM; a token over plaintext is never sent.
+        (None, Some(_)) => return Err(DbError::Iam(iam::IamError::NeedsTls)),
+        (Some(rustls), None) => Manager::from_config(pg, rustls, recycling),
+        (None, None) => Manager::from_config(pg, NoTls, recycling),
     };
     Pool::builder(manager)
         .max_size(config.pool_size)
@@ -103,7 +130,8 @@ pub fn trips_breaker(error: &DbError) -> bool {
         | DbError::Pool(_)
         | DbError::NoPostgis
         | DbError::PostgresTooOld(_)
-        | DbError::PostgisTooOld(_) => false,
+        | DbError::PostgisTooOld(_)
+        | DbError::Iam(_) => false,
         DbError::Acquire(_) => true,
     }
 }

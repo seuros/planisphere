@@ -201,6 +201,13 @@ pub struct DatabaseConfig {
     pub connect_attempts: u8,
     #[serde(default)]
     pub breaker: BreakerConfig,
+    /// RDS IAM database authentication: each new connection signs a 15-minute token from
+    /// the process's AWS credentials instead of using a password. Needs TLS (`sslmode`).
+    #[serde(default)]
+    pub iam_auth: bool,
+    /// AWS region for `iam_auth`; else `$AWS_REGION` or `$AWS_DEFAULT_REGION`.
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 /// Circuit breaker around tile queries. Only database-health failures count
@@ -297,6 +304,14 @@ impl Config {
             .ok_or(ConfigError::Invalid("database.breaker.open_secs must be > 0"))?;
         (self.database.connect_attempts > 0)
             .ok_or(ConfigError::Invalid("database.connect_attempts must be > 0"))?;
+        if self.database.iam_auth {
+            let (_, tls) = crate::db::tls::parse(&self.database.url).map_err(|_| {
+                ConfigError::Invalid("database.url is not a valid connection string")
+            })?;
+            tls.encrypts().ok_or(ConfigError::Invalid(
+                "database.iam_auth needs TLS: set sslmode=require, verify-ca or verify-full",
+            ))?;
+        }
         let limit = &self.rate_limit;
         (limit.requests_per_sec.is_finite() && limit.requests_per_sec >= 0.0)
             .ok_or(ConfigError::Invalid("rate_limit.requests_per_sec must be >= 0"))?;

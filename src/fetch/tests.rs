@@ -32,6 +32,12 @@ async fn plain_http_is_only_for_loopback() {
     }
     assert!(is_loopback("localhost") && is_loopback("127.0.0.1") && is_loopback("::1"));
     assert!(!is_loopback("10.0.0.1") && !is_loopback("issuer.example"));
+    assert!(
+        is_metadata("169.254.169.254")
+            && is_metadata("169.254.170.2")
+            && is_metadata("fd00:ec2::254")
+    );
+    assert!(!is_metadata("10.0.0.1") && !is_metadata("metadata.example"));
 }
 
 #[tokio::test]

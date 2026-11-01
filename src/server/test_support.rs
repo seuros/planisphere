@@ -27,9 +27,11 @@ pub fn app_with(catalog: Catalog) -> App {
         statement_timeout_ms: 0,
         connect_attempts: 1,
         breaker: BreakerConfig::default(),
+        iam_auth: false,
+        region: None,
     };
     App {
-        pool: crate::db::pool(&database).expect("lazy pool builds offline"),
+        pool: crate::db::pool(&database, None).expect("lazy pool builds offline"),
         catalog: Live::new(
             catalog,
             Source {

@@ -37,6 +37,7 @@ rama = { version = "0.4.0", default-features = false, features = ["std", "http",
 # Direct dependency for HttpServer: rama 0.4 re-exports it only under `http-full`,
 # which drags in rama-dns (bindgen, libclang). rama 0.5 fixes the re-export.
 rama-http-backend = "0.4.0"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 schemars = "1.2.3"

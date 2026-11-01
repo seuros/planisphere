@@ -58,6 +58,13 @@ pub struct Settings {
     pub client_key: Option<PathBuf>,
 }
 
+impl Settings {
+    /// Is every connection encrypted? `prefer` may fall back to plaintext, so no.
+    pub const fn encrypts(&self) -> bool {
+        matches!(self.mode, Mode::Require | Mode::VerifyCa | Mode::VerifyFull)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
     #[error("unknown sslmode {0:?}")]

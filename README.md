@@ -374,8 +374,40 @@ they mean:
 `sslrootcert` names the CA file; without it, the system trust store is used.
 `sslcert` and `sslkey` enable client certificates. For Amazon RDS, download the
 [RDS CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)
-and use `?sslmode=verify-full&sslrootcert=/path/to/global-bundle.pem`. planisphere logs a
-warning whenever the server certificate is not verified.
+and use `?sslmode=verify-full&sslrootcert=/path/to/global-bundle.pem`. Every
+certificate in the bundle is trusted. planisphere logs a warning whenever the server
+certificate is not verified.
+
+### RDS IAM authentication
+
+With `database.iam_auth = true`, planisphere authenticates to RDS with IAM instead of a
+stored password. It needs TLS (`sslmode=require` or stricter) and a database user granted
+`rds_iam`:
+
+```toml
+[database]
+url = "postgres://planisphere_reader@mydb.abc123.eu-west-1.rds.amazonaws.com/gis?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem"
+iam_auth = true
+region = "eu-west-1"      # else $AWS_REGION / $AWS_DEFAULT_REGION
+```
+
+```sql
+CREATE ROLE planisphere_reader LOGIN;
+GRANT rds_iam TO planisphere_reader;
+```
+
+- **Tokens:** each new connection, pooled or the `LISTEN` one, signs a 15-minute token
+  (the same token `aws rds generate-db-auth-token` prints). A token is reused for up to
+  10 minutes.
+- **Credentials:** found the way the AWS SDKs find them:
+  - `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (/ `AWS_SESSION_TOKEN`);
+  - EKS IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`, exchanged with STS);
+  - the ECS task role or EKS Pod Identity endpoint;
+  - EC2 instance metadata (IMDSv2).
+- **Caching and limits:** temporary credentials are cached until five minutes before
+  they expire. Profiles and SSO aren't read, and no AWS SDK is linked.
+- **The IAM policy** needs `rds-db:connect` on
+  `arn:aws:rds-db:<region>:<account>:dbuser:<resource id>/planisphere_reader`.
 
 ## Metrics
 

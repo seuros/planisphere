@@ -97,9 +97,13 @@ async fn listen_once(
     listener: &Listener,
     resumed: bool,
 ) -> Result<(), tokio_postgres::Error> {
+    let config = match &listener.iam {
+        Some(auth) => auth.authenticate(&listener.config).await,
+        None => listener.config.clone(),
+    };
     match &listener.tls {
-        Some(rustls) => listen_session(app, &listener.config, rustls.clone(), resumed).await,
-        None => listen_session(app, &listener.config, NoTls, resumed).await,
+        Some(rustls) => listen_session(app, &config, rustls.clone(), resumed).await,
+        None => listen_session(app, &config, NoTls, resumed).await,
     }
 }
 

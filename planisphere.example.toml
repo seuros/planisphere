@@ -8,6 +8,8 @@ url = "postgres://planisphere:planisphere@localhost/gis"   # $PLANISPHERE_DATABA
 pool_size = 8
 statement_timeout_ms = 10000
 connect_attempts = 10   # serve: retry initial connection with exponential backoff
+# iam_auth = true        # RDS IAM auth: sign a token per connection (needs sslmode=require+)
+# region = "eu-west-1"   # else $AWS_REGION / $AWS_DEFAULT_REGION
 
 [tiles]
 schemas = ["tiles"]

@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use super::fetch::{self, FetchError};
 use super::{Key, KeyError, parse_jwks};
 use crate::config::AuthConfig;
+use crate::fetch::{self, FetchError};
 
 /// How long a single fetch may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);

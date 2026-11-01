@@ -271,7 +271,6 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub mod audit;
-pub mod fetch;
 pub mod remote;
 #[cfg(test)]
 pub mod test_support;

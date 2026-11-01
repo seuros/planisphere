@@ -98,3 +98,21 @@ fn issuers_take_exactly_one_key_source() {
         assert_matches!(Config::parse(&issuer(keys)), Err(ConfigError::Invalid(_)), "{keys}");
     }
 }
+
+#[test]
+fn iam_auth_needs_tls() {
+    let with = |url: &str| {
+        format!(
+            "listen = \"127.0.0.1:1\"\n[database]\nurl = \"{url}\"\niam_auth = true\nregion = \"eu-west-1\"\n"
+        )
+    };
+    for url in
+        ["postgres://reader@db.example/gis", "postgres://reader@db.example/gis?sslmode=prefer"]
+    {
+        assert_matches!(Config::parse(&with(url)), Err(ConfigError::Invalid(_)), "{url}");
+    }
+    let config = Config::parse(&with("postgres://reader@db.example/gis?sslmode=verify-full"))
+        .expect("valid");
+    assert!(config.database.iam_auth);
+    assert_eq!(config.database.region.as_deref(), Some("eu-west-1"));
+}
