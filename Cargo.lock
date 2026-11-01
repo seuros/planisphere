@@ -2349,6 +2349,7 @@ dependencies = [
  "moka",
  "mvt-reader",
  "png",
+ "probabilistic-machines",
  "rama",
  "rama-http-backend",
  "ring",
@@ -2475,6 +2476,12 @@ checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
+
+[[package]]
+name = "probabilistic-machines"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "925aa3a031f6acfcdb1ed943e82798eaae0fcea66c24f6583ec5602c400f7835"
 
 [[package]]
 name = "proc-macro-crate"

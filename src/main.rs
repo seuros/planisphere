@@ -12,6 +12,7 @@ mod extensions;
 mod fetch;
 mod fonts;
 mod functions;
+mod hot;
 mod layers;
 mod markup;
 mod mcp;
@@ -116,6 +117,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         font,
         glyph_cache: crate::fonts::GlyphCache::default(),
         admission,
+        hot: hot::HotTiles::default(),
     };
     let rate_limit = ratelimit::RateLimitLayer::from_config(&config.rate_limit, stats);
     if rate_limit.is_none() {

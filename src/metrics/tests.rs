@@ -48,22 +48,21 @@ fn renders_valid_exposition() {
 }
 
 #[test]
-fn summaries_estimate_quantiles_from_buckets() {
-    let h = Histogram::default();
-    assert_eq!(h.summary(), None);
-    // 90 fast tiles (≤ 5 ms bucket), 9 at 40 ms (≤ 50 ms), one of 7 s (past every bucket).
-    for _ in 0..90 {
-        h.observe(Duration::from_millis(4));
+fn summaries_report_digest_quantiles() {
+    let timings = LayerTimings::default();
+    assert_eq!(timings.summary("roads"), None);
+    // 1..=1000 ms, once each: the quantiles are the values themselves.
+    for ms in 1..=1000 {
+        timings.observe("roads", Duration::from_millis(ms));
     }
-    for _ in 0..9 {
-        h.observe(Duration::from_millis(40));
-    }
-    h.observe(Duration::from_secs(7));
-    let s = h.summary().expect("observed");
-    assert_eq!(s.count, 100);
-    assert_eq!((s.p50_ms, s.p95_ms), (Some(5.0), Some(50.0)));
-    assert_eq!(s.p99_ms, Some(50.0), "the 99th of 100 is still a 40 ms tile");
-    assert!((s.mean_ms - 77.2).abs() < 0.01, "{}", s.mean_ms);
-    h.observe(Duration::from_secs(7));
-    assert_eq!(h.summary().expect("observed").p99_ms, None, "beyond the largest bucket");
+    let s = timings.summary("roads").expect("observed");
+    assert_eq!(s.count, 1000);
+    assert!((s.mean_ms - 500.5).abs() < 0.01, "{}", s.mean_ms);
+    assert!((s.p50_ms - 500.0).abs() < 10.0, "{}", s.p50_ms);
+    assert!((s.p95_ms - 950.0).abs() < 10.0, "{}", s.p95_ms);
+    assert!((s.p99_ms - 990.0).abs() < 5.0, "{}", s.p99_ms);
+    assert!((s.max_ms - 1000.0).abs() < f64::EPSILON);
+    // Past the largest Prometheus bucket (5 s) the digest still answers.
+    timings.observe("slow", Duration::from_secs(12));
+    assert!((timings.summary("slow").expect("observed").p99_ms - 12_000.0).abs() < 1.0);
 }

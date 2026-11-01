@@ -70,6 +70,8 @@ pub struct App {
     pub glyph_cache: crate::fonts::GlyphCache,
     /// How many tile queries run at once, and who waits (AIMD + `CoDel`).
     pub admission: crate::admission::Admission,
+    /// The most requested tiles since start.
+    pub hot: crate::hot::HotTiles,
 }
 
 impl App {
@@ -82,6 +84,7 @@ impl App {
         query: &BTreeMap<String, String>,
         claims: Option<&Claims>,
     ) -> Result<Bytes, AppError> {
+        self.hot.record(&layer.id, (z, x, y));
         let fetch = async {
             let permit = self.admission.acquire().await.map_err(|refused| {
                 Stats::bump(&self.stats.tiles_shed);

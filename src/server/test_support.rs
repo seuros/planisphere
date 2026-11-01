@@ -55,6 +55,7 @@ pub fn app_with(catalog: Catalog) -> App {
         wms: crate::config::WmsConfig::default(),
         font: crate::render::text::LabelFont::bundled(),
         glyph_cache: crate::fonts::GlyphCache::default(),
+        hot: crate::hot::HotTiles::default(),
         admission: crate::admission::Admission::new(
             4,
             16,

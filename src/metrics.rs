@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use probabilistic_machines::TDigest;
 use rama::http::Response;
 use rama::http::headers::ContentType;
 use rama::http::service::web::extract::State;
@@ -35,40 +36,6 @@ impl Histogram {
         self.sum_micros.fetch_add(micros, Ordering::Relaxed);
     }
 
-    /// Count, mean and estimated quantiles; `None` before the first observation.
-    pub fn summary(&self) -> Option<Summary> {
-        let count = self.count.load(Ordering::Relaxed);
-        if count == 0 {
-            return None;
-        }
-        let counts: Vec<u64> = self.buckets.iter().map(|b| b.load(Ordering::Relaxed)).collect();
-        // A quantile is reported as the upper bound of the bucket holding it, as Prometheus'
-        // histogram_quantile would at worst; past the last bucket it is unknown.
-        let quantile = |q: f64| {
-            #[expect(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "rank of a count"
-            )]
-            let rank = ((q * count as f64).ceil() as u64).max(1);
-            let mut seen = 0;
-            BUCKETS.iter().zip(&counts).find_map(|(bound, n)| {
-                seen += n;
-                (seen >= rank).then_some(bound * 1000.0)
-            })
-        };
-        #[expect(clippy::cast_precision_loss, reason = "milliseconds as a float")]
-        let mean_ms = self.sum_micros.load(Ordering::Relaxed) as f64 / count as f64 / 1000.0;
-        Some(Summary {
-            count,
-            mean_ms,
-            p50_ms: quantile(0.5),
-            p95_ms: quantile(0.95),
-            p99_ms: quantile(0.99),
-        })
-    }
-
     /// `_bucket` lines are cumulative, as Prometheus requires.
     fn write(&self, out: &mut String, name: &str, labels: &str) {
         let mut cumulative = 0;
@@ -85,39 +52,79 @@ impl Histogram {
     }
 }
 
-/// Tile database time as seen by planisphere. Quantiles are bucket upper bounds in
-/// milliseconds; `None` means beyond the largest bucket (5 s).
+/// Tile database time as seen by planisphere, in milliseconds. Quantiles come from a
+/// t-digest (probabilistic-machines), so the tails are sharp.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Summary {
     pub count: u64,
     pub mean_ms: f64,
-    pub p50_ms: Option<f64>,
-    pub p95_ms: Option<f64>,
-    pub p99_ms: Option<f64>,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+}
+
+/// t-digest compression: about 100 centroids, sub-percent error at p99.
+const COMPRESSION: u16 = 100;
+
+/// One layer's timings: a histogram for Prometheus and a t-digest for quantiles.
+#[derive(Debug)]
+struct LayerTiming {
+    histogram: Histogram,
+    digest: Mutex<TDigest>,
+}
+
+impl Default for LayerTiming {
+    fn default() -> Self {
+        Self { histogram: Histogram::default(), digest: Mutex::new(TDigest::new(COMPRESSION)) }
+    }
 }
 
 /// Database time per layer, for tiles that reached `PostGIS`.
 #[derive(Debug, Default)]
 pub struct LayerTimings {
-    layers: RwLock<BTreeMap<Arc<str>, Arc<Histogram>>>,
+    layers: RwLock<BTreeMap<Arc<str>, Arc<LayerTiming>>>,
 }
 
 impl LayerTimings {
     pub fn observe(&self, layer: &str, elapsed: Duration) {
         let existing =
             self.layers.read().unwrap_or_else(PoisonError::into_inner).get(layer).cloned();
-        let histogram = existing.unwrap_or_else(|| {
+        let timing = existing.unwrap_or_else(|| {
             let mut layers = self.layers.write().unwrap_or_else(PoisonError::into_inner);
             layers.entry(layer.into()).or_default().clone()
         });
-        histogram.observe(elapsed);
+        timing.histogram.observe(elapsed);
+        timing
+            .digest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add(elapsed.as_secs_f64() * 1000.0);
     }
 
+    /// Count, mean, p50/p95/p99 and max; `None` before the layer's first query.
     pub fn summary(&self, layer: &str) -> Option<Summary> {
-        self.layers.read().unwrap_or_else(PoisonError::into_inner).get(layer)?.summary()
+        let timing = self.layers.read().unwrap_or_else(PoisonError::into_inner).get(layer)?.clone();
+        let digest = timing.digest.lock().unwrap_or_else(PoisonError::into_inner);
+        if digest.is_empty() {
+            return None;
+        }
+        let count = timing.histogram.count.load(Ordering::Relaxed);
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds as a float")]
+        let mean_ms = timing.histogram.sum_micros.load(Ordering::Relaxed) as f64
+            / count.max(1) as f64
+            / 1000.0;
+        Some(Summary {
+            count,
+            mean_ms,
+            p50_ms: digest.quantile(0.5),
+            p95_ms: digest.quantile(0.95),
+            p99_ms: digest.quantile(0.99),
+            max_ms: digest.maximum(),
+        })
     }
 
-    fn snapshot(&self) -> Vec<(Arc<str>, Arc<Histogram>)> {
+    fn snapshot(&self) -> Vec<(Arc<str>, Arc<LayerTiming>)> {
         self.layers
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -251,8 +258,8 @@ pub fn render(status: &Status, timings: &LayerTimings) -> String {
         "histogram",
         "Database time per tile query (cache misses), by layer.",
     );
-    for (layer, histogram) in timings.snapshot() {
-        histogram.write(
+    for (layer, timing) in timings.snapshot() {
+        timing.histogram.write(
             &mut out,
             "planisphere_tile_db_seconds",
             &format!("layer=\"{}\"", label(&layer)),

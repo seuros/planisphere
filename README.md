@@ -457,7 +457,8 @@ z/x/y.
 | `status` | the `/status` snapshot: circuit, pool, counters, layers, extensions |
 | `list_layers`, `describe_layer` | layer metadata, including the function's SQL source |
 | `probe_tile` | render one tile through the circuit breaker and time it |
-| `layer_stats` | per-layer tile timings (count, mean, p50/p95/p99) beside `pg_stat_statements` for the same query (calls, mean, stddev, max, rows, cache hit ratio), slowest first. The database side needs `pg_stat_statements`, which RDS preloads by default |
+| `hot_tiles` | the most requested tiles since start (Space-Saving heavy hitters over 64 counters, with each count's possible overestimate): candidates to pre-render or cache longer |
+| `layer_stats` | per-layer tile timings (count, mean, t-digest p50/p95/p99, max) beside `pg_stat_statements` for the same query (calls, mean, stddev, max, rows, cache hit ratio), slowest first. The database side needs `pg_stat_statements`, which RDS preloads by default |
 | `diagnose_layer` | a behavior tree: describe the layer, probe its centre tile at min/mid/max zoom in parallel, then ask the client's model for an assessment (skipped if the client can't sample) |
 | `reload` | rediscover layers and extensions now, and report what changed |
 

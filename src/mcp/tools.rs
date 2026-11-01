@@ -16,6 +16,13 @@ use crate::status;
 pub struct NoParams {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct HotTilesParams {
+    /// How many tiles to list (default 20, at most 64 are tracked).
+    #[schemars(range(min = 1, max = 64))]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct LayerParams {
     /// Layer id as listed by `list_layers`.
     pub layer: String,
@@ -217,6 +224,22 @@ impl Tools {
         };
         layers.sort_by(|a, b| slowness(b).total_cmp(&slowness(a)));
         Ok(LayerStats { pg_stat_statements: !database.is_empty(), layers })
+    }
+
+    #[mcp_tool(
+        name = "hot_tiles",
+        read_only = true,
+        idempotent = true,
+        output = "crate::hot::HotTilesReport"
+    )]
+    /// The most requested tiles since start (Space-Saving over 64 counters): candidates to
+    /// pre-render or cache longer. Each count may overstate by `overestimate`.
+    async fn hot_tiles(
+        &self,
+        _ctx: Ctx<'_>,
+        params: Parameters<HotTilesParams>,
+    ) -> Result<crate::hot::HotTilesReport, ToolError> {
+        Ok(self.app.hot.report(params.0.limit.unwrap_or(20)))
     }
 
     #[mcp_tool(name = "probe_tile", read_only = true, output = "ProbeResult")]
