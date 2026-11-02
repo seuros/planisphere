@@ -322,9 +322,9 @@ dependencies = [
 
 [[package]]
 name = "breaker-machines"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "291c2a1539bc736fbad99d632bc7b3a6408338e8374e8b8c3b073980d140703e"
+checksum = "5bd70bc4a47f5cd89a1fd71365c78cc35fa2e7e71137819bc119b12f39c010fd"
 dependencies = [
  "chrono-machines",
  "hashbrown 0.17.1",
@@ -413,9 +413,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.10.0"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e055fa6e3e40ad6187ba25b6855eeb635d5271f8e0f0e1e9a5826b8d75bea0"
+checksum = "375989decec1a0fa424442bed520fa12ede43a48475ce8c7417d2c69b32b5f6b"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1400,6 +1400,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "harel-machines"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bcebc289448746f774618df27ef10cd821a0b5f5c499aa9ef71309c5d04638fc"
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1863,9 +1869,9 @@ dependencies = [
 
 [[package]]
 name = "mcp-host"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "883263bc5409c9cba597c1188dcaa25fd1580818fbcea20f2a28a5f728db9cee"
+checksum = "c37d4f9ada2c5f56ddd7e3b6db9e80a723309b7918055251c4a26c8a646baf24"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -1896,9 +1902,9 @@ dependencies = [
 
 [[package]]
 name = "mcp-host-macros"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "882bc50858119a65c46065796464522eeba0f100b3fc74667953bc89614c8a63"
+checksum = "34c3cdb77e97ba8674fe1ebe2457cfa7863b5d674772e723d96c0224a77034a7"
 dependencies = [
  "darling",
  "proc-macro-crate",
@@ -2626,9 +2632,9 @@ checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
 
 [[package]]
 name = "psl"
-version = "2.1.245"
+version = "2.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46cce9bc841c0eeb395275a775d11e3cc91b904e6ab370a9a42369e111b3038e"
+checksum = "27d58bd13c235442118460335daf360f0fefaa9035ec4ad957f851d738e7b7d6"
 dependencies = [
  "psl-types",
 ]
@@ -3881,9 +3887,9 @@ dependencies = [
 
 [[package]]
 name = "state-machines"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbb4dc717155633ee797941dc4bfca09b079a1ad0d1f1ebbad5c1852cbfff59c"
+checksum = "4fa388b364efa05b312baf1580eddfb18f587e79bc27f16c248bd91d2b1741f9"
 dependencies = [
  "state-machines-core",
  "state-machines-macro",
@@ -3901,10 +3907,11 @@ dependencies = [
 
 [[package]]
 name = "state-machines-macro"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7919c2463e1275e0a62affcdca2c5f5245930d095d2fae758fecd3caa79fc14"
+checksum = "957a5b23c5e008070ebd493d8c3a57a267ce9fa0959a170b262d4859b5d719cf"
 dependencies = [
+ "harel-machines",
  "proc-macro2",
  "quote",
  "syn 3.0.9",
