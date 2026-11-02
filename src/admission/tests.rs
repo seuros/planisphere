@@ -97,3 +97,39 @@ async fn overload_cuts_the_limit_and_saturated_success_grows_it() {
     gate.acquire().await.expect("slot").finish(false);
     assert_eq!(gate.status().limit, 6);
 }
+
+#[tokio::test]
+async fn a_newcomer_never_takes_a_slot_ahead_of_a_waiter() {
+    let gate = gate(1, 1, 50 * MS, 500 * MS, 2000 * MS);
+    let held = gate.acquire().await.expect("slot");
+    let waiter = tokio::spawn({
+        let gate = Arc::clone(&gate);
+        async move { gate.acquire().await.map(|p| p.finish(false)).is_ok() }
+    });
+    tokio::time::sleep(10 * MS).await;
+    held.finish(false);
+    // The freed slot already belongs to the waiter; the newcomer queues behind it.
+    let newcomer = gate.acquire().await.expect("slot after the waiter");
+    assert!(waiter.is_finished(), "the waiter ran first");
+    assert!(waiter.await.expect("task"));
+    newcomer.finish(false);
+}
+
+#[tokio::test]
+async fn a_cut_while_every_slot_is_busy_is_withheld_from_later_releases() {
+    let gate = gate(4, 4, 50 * MS, 500 * MS, 30 * MS);
+    let mut permits = Vec::new();
+    for _ in 0..4 {
+        permits.push(gate.acquire().await.expect("slot"));
+    }
+    permits.pop().expect("permit").finish(true);
+    assert_eq!(gate.status(), AdmissionStatus { limit: 3, in_flight: 3, shed: 0 });
+    // Three run, three allowed: the overloaded query's slot went back to the cut.
+    assert_eq!(gate.acquire().await.err(), Some(Refused::Timeout));
+    drop(permits.pop());
+    let fourth = gate.acquire().await.expect("a released slot is handed on");
+    assert_eq!(gate.status().in_flight, 3);
+    drop(fourth);
+    drop(permits);
+    assert_eq!(gate.status().in_flight, 0);
+}

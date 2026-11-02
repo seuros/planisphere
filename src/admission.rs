@@ -10,15 +10,18 @@
 //! - **`CoDel`** watches how long queries waited for a slot. A burst passes; a queue that
 //!   stays above target for a whole interval starts shedding (503 with Retry-After).
 //!   Nothing waits longer than `max_wait`.
+//!
+//! Waiters are served first come, first served (a fair semaphore): a new request never
+//! takes a slot ahead of one already waiting, so every admitted query reports the wait
+//! the queue really imposed and `CoDel` sees a standing queue for what it is.
 
-use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use shed_machines::{Aimd, Bounds, Codel, Controller, Sample, Verdict};
-use tokio::sync::Notify;
+use tokio::sync::Semaphore;
 
 /// `AppError::Unavailable` reason for a refused tile query (503 with Retry-After).
 pub const SHED_REASON: &str = "tile queue backed up";
@@ -36,12 +39,15 @@ struct State {
     control: Aimd,
     codel: Codel,
     in_flight: u32,
+    /// Slots still to withhold after the limit dropped below what was handed out:
+    /// `slots.available_permits() + in_flight - debt == limit`.
+    debt: u32,
 }
 
 #[derive(Debug)]
 pub struct Admission {
     state: Mutex<State>,
-    released: Notify,
+    slots: Semaphore,
     epoch: Instant,
     max_wait: Duration,
     shed: AtomicU64,
@@ -67,13 +73,15 @@ impl Admission {
     ) -> Self {
         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         let ceiling = ceiling.max(1);
+        let initial = initial.clamp(1, ceiling);
         Self {
             state: Mutex::new(State {
-                control: Aimd::new(Bounds::new(1, ceiling), initial.clamp(1, ceiling)),
+                control: Aimd::new(Bounds::new(1, ceiling), initial),
                 codel: Codel::new(ns(target), ns(interval)),
                 in_flight: 0,
+                debt: 0,
             }),
-            released: Notify::new(),
+            slots: Semaphore::new(initial as usize),
             epoch: Instant::now(),
             max_wait,
             shed: AtomicU64::new(0),
@@ -89,62 +97,49 @@ impl Admission {
     }
 
     /// Wait for a slot, or be refused.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the wakeup must be registered before the lock is released"
-    )]
     pub async fn acquire(&self) -> Result<Permit<'_>, Refused> {
         let enqueued = Instant::now();
-        loop {
-            let mut released = pin!(self.released.notified());
-            {
-                let mut state = self.lock();
-                if state.in_flight < state.control.limit() {
-                    let sojourn = u64::try_from(enqueued.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                    if state.codel.admit(sojourn, self.now_ns()) == Verdict::Shed {
-                        drop(state);
-                        self.shed.fetch_add(1, Ordering::Relaxed);
-                        // The slot is still free: pass on the wakeup that brought us here,
-                        // or the next waiter sleeps until its timeout.
-                        self.released.notify_one();
-                        return Err(Refused::Shed);
-                    }
-                    state.in_flight += 1;
-                    let in_flight = state.in_flight;
-                    return Ok(Permit {
-                        admission: self,
-                        started: Instant::now(),
-                        in_flight,
-                        finished: false,
-                    });
-                }
-                // Registered before the lock is released, so no release goes unnoticed.
-                released.as_mut().enable();
-            }
-            let Some(remaining) =
-                self.max_wait.checked_sub(enqueued.elapsed()).filter(|r| !r.is_zero())
-            else {
-                self.shed.fetch_add(1, Ordering::Relaxed);
-                return Err(Refused::Timeout);
-            };
-            let _ = tokio::time::timeout(remaining, released).await;
+        let Ok(Ok(slot)) = tokio::time::timeout(self.max_wait, self.slots.acquire()).await else {
+            self.shed.fetch_add(1, Ordering::Relaxed);
+            return Err(Refused::Timeout);
+        };
+        let sojourn = u64::try_from(enqueued.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let mut state = self.lock();
+        if state.codel.admit(sojourn, self.now_ns()) == Verdict::Shed {
+            drop(state);
+            // Dropping the slot hands it straight to the next waiter.
+            drop(slot);
+            self.shed.fetch_add(1, Ordering::Relaxed);
+            return Err(Refused::Shed);
         }
+        slot.forget();
+        state.in_flight += 1;
+        let in_flight = state.in_flight;
+        drop(state);
+        Ok(Permit { admission: self, started: Instant::now(), in_flight, finished: false })
     }
 
+    /// Return a finished query's slot, adjusted by however the limit moved.
     fn release(&self, sample: Option<Sample>) {
-        let grew = {
-            let mut state = self.lock();
-            let before = state.control.limit();
-            if let Some(sample) = sample {
-                state.control.observe(sample);
-            }
-            state.in_flight = state.in_flight.saturating_sub(1);
-            state.control.limit() > before
+        let mut state = self.lock();
+        let before = state.control.limit();
+        if let Some(sample) = sample {
+            state.control.observe(sample);
+        }
+        state.in_flight = state.in_flight.saturating_sub(1);
+        let net = 1 + i64::from(state.control.limit()) - i64::from(before);
+        let freed = if net < 0 {
+            state.debt += u32::try_from(-net).unwrap_or(u32::MAX);
+            0
+        } else {
+            let net = u32::try_from(net).unwrap_or(u32::MAX);
+            let paid = net.min(state.debt);
+            state.debt -= paid;
+            net - paid
         };
-        self.released.notify_one();
-        if grew {
-            // The extra slot is free now too.
-            self.released.notify_one();
+        drop(state);
+        if freed > 0 {
+            self.slots.add_permits(freed as usize);
         }
     }
 

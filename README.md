@@ -437,7 +437,8 @@ How many tile queries run at once is learned, not configured
   wait timeout, a statement timeout, or a lost connection. Latency alone doesn't move
   it, because layers legitimately differ a hundredfold.
 - **Requests over the limit wait** instead of failing, because a map view asks for dozens
-  of tiles at once and MapLibre doesn't retry a refused tile. CoDel watches those waits:
+  of tiles at once and MapLibre doesn't retry a refused tile. They're served in arrival
+  order, so a new request never overtakes one already waiting. CoDel watches those waits:
   a burst passes, but once waits stay above `tiles.queue_target_ms` for a whole
   `tiles.queue_interval_ms`, requests are shed with `503` and `Retry-After`. No request
   waits longer than `tiles.queue_max_wait_ms`.
