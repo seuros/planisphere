@@ -35,3 +35,13 @@ fn builds_tilejson() {
     assert_eq!(doc["vector_layers"][0]["id"], "roads");
     assert!(doc.get("attribution").is_none());
 }
+
+#[tokio::test]
+async fn an_unreachable_database_answers_503_through_the_cache() {
+    let layer = resolve([candidate("tiles", "cities", &["integer"; 3], None)]).pop().unwrap();
+    let app = test_support::app(vec![layer.clone()]);
+    let error = app.tile(&layer, (0, 0, 0), &BTreeMap::new(), None).await.expect_err("port 1");
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().contains_key("retry-after"));
+}

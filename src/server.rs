@@ -132,6 +132,9 @@ impl App {
     }
 }
 
+/// `AppError::Unavailable` reason when no pooled connection could be had (503, a server error).
+pub const NO_CONNECTION: &str = "no database connection";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("unknown layer {0:?}")]
@@ -177,6 +180,11 @@ impl AppError {
 
     pub fn from_circuit(error: CircuitError<DbError>, retry_after_secs: u64) -> Self {
         let reason = match error {
+            // Unavailable rather than Db: it keeps its 503 when the cache shares the failure.
+            CircuitError::Execution(DbError::Acquire(e)) => {
+                tracing::warn!(error = %crate::errors::chain(&e), "no database connection");
+                NO_CONNECTION
+            }
             CircuitError::Execution(e) => return Self::Db(e),
             CircuitError::Open { .. } | CircuitError::HalfOpenLimitReached { .. } => "circuit open",
             CircuitError::BulkheadFull { .. } => "too many concurrent tile queries",
@@ -443,6 +451,9 @@ pub async fn render_tile(
         // Already counted as shed by `App::tile`, which WMS shares.
         Err(AppError::Unavailable { reason, .. }) if *reason == crate::admission::SHED_REASON => {
             None
+        }
+        Err(AppError::Unavailable { reason, .. }) if *reason == NO_CONNECTION => {
+            Some(&stats.tiles_server_error)
         }
         Err(AppError::Unavailable { .. }) => Some(&stats.circuit_rejected),
         Err(AppError::Db(_) | AppError::Internal(_)) => Some(&stats.tiles_server_error),
