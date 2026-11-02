@@ -13,6 +13,8 @@ use mcp_host::transport::http::{HttpBearerAuthConfig, HttpTransportConfig, McpHt
 use crate::config::McpConfig;
 use crate::server::App;
 
+#[cfg(feature = "chaos")]
+mod chaos;
 mod diagnose;
 mod tools;
 
@@ -69,6 +71,11 @@ pub fn service(
         )
         .with_tools(false)
         .build();
+    #[cfg(feature = "chaos")]
+    server.register_router(
+        chaos::ChaosTools::router()?,
+        Arc::new(chaos::ChaosTools { app: Arc::clone(&app) }),
+    )?;
     server.register_router(Tools::router()?, Arc::new(Tools { app }))?;
     server.tool_registry().register(diagnose::tool()?)?;
 

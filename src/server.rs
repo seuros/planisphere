@@ -72,6 +72,9 @@ pub struct App {
     pub admission: crate::admission::Admission,
     /// The most requested tiles since start.
     pub hot: crate::hot::HotTiles,
+    /// Armed fault-injection experiments, per layer.
+    #[cfg(feature = "chaos")]
+    pub chaos: crate::chaos::Chaos,
 }
 
 impl App {
@@ -96,7 +99,7 @@ impl App {
             })?;
             let started = Instant::now();
             let fetched =
-                self.breaker.call(|| fetch_tile(&self.pool, layer, z, x, y, query, claims)).await;
+                self.breaker.call(|| self.query_tile(layer, (z, x, y), query, claims)).await;
             permit.finish(
                 matches!(&fetched, Err(CircuitError::Execution(e)) if crate::db::overloaded(e)),
             );
@@ -123,6 +126,24 @@ impl App {
             fetched.map_err(|e| AppError::from_circuit(e, self.retry_after_secs))
         };
         self.cache.get_or_fetch(&layer.id, (z, x, y), query, claims, fetch).await
+    }
+
+    /// One tile query, without cache, admission or breaker. In `chaos` builds an armed
+    /// experiment on the layer runs first.
+    pub async fn query_tile(
+        &self,
+        layer: &Layer,
+        (z, x, y): (u8, u32, u32),
+        query: &BTreeMap<String, String>,
+        claims: Option<&Claims>,
+    ) -> Result<Bytes, DbError> {
+        #[cfg(feature = "chaos")]
+        match self.chaos.before_query(&layer.id).await {
+            crate::chaos::Outcome::Run => {}
+            crate::chaos::Outcome::Fail => return Err(DbError::Injected),
+            crate::chaos::Outcome::Garble => return Ok(Bytes::from_static(crate::chaos::GARBLED)),
+        }
+        fetch_tile(&self.pool, layer, z, x, y, query, claims).await
     }
 
     /// Count a tile request refused before it reached [`render_tile`].

@@ -36,6 +36,10 @@ pub enum DbError {
     PostgisTooOld(String),
     #[error(transparent)]
     Iam(#[from] iam::IamError),
+    /// A `chaos` experiment's failure, standing in for a lost connection.
+    #[cfg(feature = "chaos")]
+    #[error("injected fault (chaos experiment)")]
+    Injected,
 }
 
 /// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS and
@@ -149,6 +153,8 @@ pub fn trips_breaker(error: &DbError) -> bool {
         | DbError::PostgisTooOld(_)
         | DbError::Iam(_) => false,
         DbError::Acquire(_) => true,
+        #[cfg(feature = "chaos")]
+        DbError::Injected => true,
     }
 }
 

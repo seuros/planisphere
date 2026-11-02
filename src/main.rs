@@ -3,6 +3,8 @@ mod auth;
 mod aws;
 mod cache;
 mod catalog;
+#[cfg(feature = "chaos")]
+mod chaos;
 mod cli;
 mod config;
 mod db;
@@ -118,7 +120,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         glyph_cache: crate::fonts::GlyphCache::default(),
         admission,
         hot: hot::HotTiles::default(),
+        #[cfg(feature = "chaos")]
+        chaos: chaos::Chaos::default(),
     };
+    #[cfg(feature = "chaos")]
+    tracing::warn!("chaos build: MCP chaos_arm injects faults into tile queries");
     let rate_limit = ratelimit::RateLimitLayer::from_config(&config.rate_limit, stats);
     if rate_limit.is_none() {
         tracing::warn!("rate limiting disabled");

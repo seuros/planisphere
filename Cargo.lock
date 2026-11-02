@@ -2367,6 +2367,7 @@ dependencies = [
  "rama",
  "rama-http-backend",
  "ring",
+ "rogue-machines",
  "roxmltree",
  "rustls",
  "rustls-native-certs",
@@ -3405,6 +3406,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "rogue-machines"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "670d7acbd70473b6e8744cdce4bef029551925825d5fb8312d54fbff698a0a32"
 
 [[package]]
 name = "roxmltree"

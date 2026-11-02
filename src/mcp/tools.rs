@@ -9,7 +9,7 @@ use super::Tools;
 use crate::catalog::Catalog;
 use crate::db::DbError;
 use crate::layers::{Layer, LayerMeta, Signature};
-use crate::server::{AppError, check_tile, fetch_tile};
+use crate::server::{AppError, check_tile};
 use crate::status;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -259,7 +259,7 @@ impl Tools {
         let body = self
             .app
             .breaker
-            .call(|| fetch_tile(&self.app.pool, layer, z, x, y, &query, claims.as_ref()))
+            .call(|| self.app.query_tile(layer, (z, x, y), &query, claims.as_ref()))
             .await
             .map_err(|e| tool_error(&AppError::from_circuit(e, self.app.retry_after_secs)))?;
         let result = ProbeResult {

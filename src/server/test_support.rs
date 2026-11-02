@@ -56,6 +56,8 @@ pub fn app_with(catalog: Catalog) -> App {
         font: crate::render::text::LabelFont::bundled(),
         glyph_cache: crate::fonts::GlyphCache::default(),
         hot: crate::hot::HotTiles::default(),
+        #[cfg(feature = "chaos")]
+        chaos: crate::chaos::Chaos::default(),
         admission: crate::admission::Admission::new(
             4,
             16,
