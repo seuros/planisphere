@@ -18,7 +18,7 @@ class PlanisphereTest < Minitest::Test
   end
 
   def test_every_platform_has_a_rust_target
-    assert_includes Planisphere::PLATFORMS.keys, 'amd64-freebsd'
+    assert_includes Planisphere::PLATFORMS.keys, 'aarch64-linux'
     Planisphere::PLATFORMS.each do |platform, target|
       assert_equal platform, Gem::Platform.new(platform).to_s, 'canonical RubyGems spelling'
       assert_match(/\A[a-z0-9_]+-[a-z]+-[a-z0-9-]+\z/, target)
@@ -47,7 +47,7 @@ class PlanisphereTest < Minitest::Test
 
   def test_stub_gem_explains_what_is_missing
     error = assert_raises(Planisphere::UnsupportedPlatform) { Planisphere.executable(bundled: '/nope') }
-    assert_includes error.message, 'amd64-freebsd'
+    assert_includes error.message, 'aarch64-linux'
     assert_includes error.message, 'PLANISPHERE_EXECUTABLE'
   end
 

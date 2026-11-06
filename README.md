@@ -474,8 +474,8 @@ claude mcp add --transport http planisphere http://127.0.0.1:8080/mcp
 ## Ruby
 
 The `planisphere` gem ships the precompiled server for Ruby and Rails apps. Platform gems
-exist for `arm64-darwin`, `x86_64-darwin`, `x86_64-linux` (glibc 2.17+),
-`x86_64-linux-musl`, `aarch64-linux` and `amd64-freebsd`. Bundler picks the right one.
+exist for `arm64-darwin` and `aarch64-linux` (glibc 2.17+); other platforms follow.
+Bundler picks the right one.
 
 ```ruby
 # Gemfile
