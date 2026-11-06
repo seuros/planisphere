@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.1.2](https://github.com/seuros/planisphere/compare/planisphere-v0.1.1...planisphere-v0.1.2) (2026-11-06)
+
+
+### Features
+
+* adaptive tile concurrency with CoDel queue shedding ([701e6f7](https://github.com/seuros/planisphere/commit/701e6f77cd8ea83da7e58aa746d9568558305dc7))
+* chaos feature for fault-injection drills (debug builds only) ([ea1bbb3](https://github.com/seuros/planisphere/commit/ea1bbb320ce57d7db47484a318fcf126b7ecfa31))
+* **db:** RDS IAM database authentication ([464a607](https://github.com/seuros/planisphere/commit/464a60711c9b7fc7a77750d88b80996f0c1df7eb))
+* **dev:** tile load generator and indicative numbers ([420968d](https://github.com/seuros/planisphere/commit/420968dbe1b09ff557e8fbcf2d64d54d80aba3d4))
+* MapLibre glyph ranges from the label font ([7ed2d66](https://github.com/seuros/planisphere/commit/7ed2d6666926433a8d1e08c474d6fc58d07d7e03))
+* **mcp:** layer_stats, tile timings beside pg_stat_statements ([1f717bb](https://github.com/seuros/planisphere/commit/1f717bb09e7ec149fddf9ee5f7b6e613982634c0))
+* **mcp:** t-digest layer quantiles and hot_tiles ([e4b0101](https://github.com/seuros/planisphere/commit/e4b0101d63a719e1bb99617496f0ae48f6f41db6))
+* report whether the LISTEN connection is up ([ebfb5c8](https://github.com/seuros/planisphere/commit/ebfb5c86eb9e852a7961721812a25df2cdb461d9))
+* **wms:** GetLegendGraphic with data-driven legend classes ([8c9f69c](https://github.com/seuros/planisphere/commit/8c9f69cdc576e0fea9fb05f3883baa3a5b8f1517))
+* **wms:** labels along lines ([320d3b0](https://github.com/seuros/planisphere/commit/320d3b098a7583446db4bdac61f18e9192178a7b))
+* **wms:** sprite icons for symbol layers ([eb50a41](https://github.com/seuros/planisphere/commit/eb50a4114063bc49794b0ff8a4f4fe0cb6e1ad01))
+
+
+### Bug Fixes
+
+* **admission:** serve waiting tile queries first come, first served ([8276408](https://github.com/seuros/planisphere/commit/8276408b8f47734fbdcca2436d44a4fff5e27cfe))
+* **dev:** cite-wms.sh stops when planisphere is not the one answering ([44af5d8](https://github.com/seuros/planisphere/commit/44af5d80f0cc919e8dda8884e8e2121fe46dceb8))
+* **gem:** ship arm64-darwin and aarch64-linux platform gems only for now ([38e4410](https://github.com/seuros/planisphere/commit/38e4410548d3bd3a6679b58b41601c98915842ef))
+* **mcp:** satisfy clippy in layer_stats ordering ([0b37d48](https://github.com/seuros/planisphere/commit/0b37d484e930cb4350cbb7978adeb15f576ab731))
+* **server:** unreachable database answers 503 through the tile cache ([b14f0cb](https://github.com/seuros/planisphere/commit/b14f0cb60da2a04b5317f02ba4ad1017dd149edc))
+
 ## [0.1.1](https://github.com/seuros/planisphere/compare/planisphere-v0.1.0...planisphere-v0.1.1) (2026-10-20)
 
 
