@@ -69,8 +69,9 @@ fn load_reports_missing_file() {
 fn env_url_overrides_and_style_resolves_beside_config() {
     let raw = format!("{VALID}\n[wms]\nstyle = \"styles/dark.json\"\n");
     let base = std::path::Path::new("/etc/planisphere");
-    let config =
-        Config::build(&raw, Some("postgres://from-env/gis".into()), Some(base)).expect("valid");
+    let overrides =
+        Overrides { database_url: Some("postgres://from-env/gis".into()), public_url: None };
+    let config = Config::build(&raw, overrides, Some(base)).expect("valid");
     assert_eq!(config.database.url, "postgres://from-env/gis");
     assert_eq!(
         config.wms.style.as_deref(),
@@ -78,9 +79,23 @@ fn env_url_overrides_and_style_resolves_beside_config() {
     );
 
     let absolute = format!("{VALID}\n[wms]\nstyle = \"/srv/style.json\"\n");
-    let config = Config::build(&absolute, None, Some(base)).expect("valid");
+    let config = Config::build(&absolute, Overrides::default(), Some(base)).expect("valid");
     assert_eq!(config.wms.style.as_deref(), Some(std::path::Path::new("/srv/style.json")));
     assert_eq!(config.database.url, "postgres://localhost/gis", "file value without env override");
+}
+
+#[test]
+fn env_public_url_overrides_the_file_and_is_validated() {
+    let raw = format!("public_url = \"https://file.example\"\n{VALID}");
+    let env = |url: &str| Overrides { database_url: None, public_url: Some(url.into()) };
+    let config = Config::build(&raw, env("https://maps.example/tiles-root"), None).expect("valid");
+    assert_eq!(config.public_url.as_deref(), Some("https://maps.example/tiles-root"));
+    let config = Config::build(&raw, Overrides::default(), None).expect("valid");
+    assert_eq!(config.public_url.as_deref(), Some("https://file.example"));
+    assert_matches!(
+        Config::build(&raw, env("maps.example"), None),
+        Err(ConfigError::Invalid("public_url must start with http:// or https://"))
+    );
 }
 
 #[test]

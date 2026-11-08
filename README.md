@@ -343,7 +343,7 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | Key | Default | |
 |---|---|---|
 | `listen` | (required) | address to bind |
-| `public_url` | from `Host` | base URL used in links |
+| `public_url` | from `Host` | base URL used in links; overridden by `$PLANISPHERE_PUBLIC_URL` |
 | `database.url` | (required) | overridden by `$PLANISPHERE_DATABASE_URL` |
 | `database.pool_size` | 8 | |
 | `database.statement_timeout_ms` | 10000 | per connection; 0 disables |

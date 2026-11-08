@@ -255,30 +255,40 @@ impl DatabaseConfig {
 
 /// Overrides `database.url`, so credentials need not live in the config file.
 pub const DATABASE_URL_ENV: &str = "PLANISPHERE_DATABASE_URL";
+/// Overrides `public_url`, so one config file serves every deployment.
+pub const PUBLIC_URL_ENV: &str = "PLANISPHERE_PUBLIC_URL";
+
+/// Values the environment overrides, applied before validation.
+#[derive(Debug, Default)]
+struct Overrides {
+    database_url: Option<String>,
+    public_url: Option<String>,
+}
 
 impl Config {
-    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL`, and resolve relative paths against the
-    /// config file's directory.
+    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL` and `$PLANISPHERE_PUBLIC_URL`, and
+    /// resolve relative paths against the config file's directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
-        let database_url = std::env::var(DATABASE_URL_ENV).ok().filter(|u| !u.trim().is_empty());
-        Self::build(&raw, database_url, path.parent())
+        let env = |name| std::env::var(name).ok().filter(|value: &String| !value.trim().is_empty());
+        let overrides =
+            Overrides { database_url: env(DATABASE_URL_ENV), public_url: env(PUBLIC_URL_ENV) };
+        Self::build(&raw, overrides, path.parent())
     }
 
     #[cfg(test)]
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
-        Self::build(raw, None, None)
+        Self::build(raw, Overrides::default(), None)
     }
 
-    fn build(
-        raw: &str,
-        database_url: Option<String>,
-        base: Option<&Path>,
-    ) -> Result<Self, ConfigError> {
+    fn build(raw: &str, overrides: Overrides, base: Option<&Path>) -> Result<Self, ConfigError> {
         let mut config: Self = toml::from_str(raw)?;
-        if let Some(url) = database_url {
+        if let Some(url) = overrides.database_url {
             config.database.url = url;
+        }
+        if let Some(url) = overrides.public_url {
+            config.public_url = Some(url);
         }
         if let Some(base) = base {
             let resolve = |path: &mut PathBuf| {
