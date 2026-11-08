@@ -74,8 +74,8 @@ def release_gems(version)
   )
 end
 
-# Platforms already published on rubygems.org for a version.
-def published_platforms(version)
+# Every version/platform rubygems.org has for this gem, with its sha256.
+def published_versions
   require 'json'
   require 'net/http'
 
@@ -84,38 +84,56 @@ def published_platforms(version)
 
   abort "rubygems.org returned #{response.code} for #{RUBYGEMS_VERSIONS_URL}" unless response.is_a?(Net::HTTPSuccess)
 
-  JSON.parse(response.body).select { |v| v['number'] == version }.map { |v| v['platform'] }
+  JSON.parse(response.body)
+end
+
+# Downloads the release's gems and SHA256SUMS into pkg/ and checks every gem
+# against it. Returns { file name => [platform, sha256] }.
+def fetch_release(version)
+  require 'digest'
+
+  tag = "#{GEMSPEC.name}-v#{version}"
+  FileUtils.mkdir_p('pkg')
+  FileUtils.rm_f(File.join('pkg', 'SHA256SUMS'))
+  sh 'gh', 'release', 'download', tag, '--repo', GITHUB_REPO, '--pattern', '*.gem', '--pattern', 'SHA256SUMS',
+     '--dir', 'pkg', '--clobber'
+
+  sums = File.readlines(File.join('pkg', 'SHA256SUMS'), chomp: true).to_h { |line| line.split(/\s+\*?/, 2).reverse }
+  release_gems(version).to_h do |name, platform|
+    path = File.join('pkg', name)
+    abort "Release #{tag} is missing #{name}" unless File.exist?(path)
+    expected = sums.fetch(name) { abort "SHA256SUMS of #{tag} does not list #{name}" }
+    actual = Digest::SHA256.file(path).hexdigest
+    abort "#{name}: sha256 #{actual} does not match SHA256SUMS" unless actual == expected
+
+    [name, [platform, actual]]
+  end
 end
 
 namespace :gems do
-  desc 'Download every gem attached to the GitHub Release for VERSION (default: current) into pkg/ via gh'
-  task :pull_all, [:version] do |_t, args|
-    version = args[:version] || GEMSPEC.version.to_s
-    tag = "#{GEMSPEC.name}-v#{version}"
-
-    sh 'gh', 'release', 'download', tag, '--repo', GITHUB_REPO, '--pattern', '*.gem', '--dir', 'pkg', '--clobber'
-
-    missing = release_gems(version).keys.reject { |name| File.exist?(File.join('pkg', name)) }
-    abort "Release #{tag} is missing gems: #{missing.join(', ')}" unless missing.empty?
-
-    release_gems(version).each_key { |name| puts "pkg/#{name} (#{File.size(File.join('pkg', name))} bytes)" }
+  desc 'Download and checksum-verify the GitHub Release gems for VERSION (default: current) into pkg/'
+  task :fetch, [:version] do |_t, args|
+    fetch_release(args[:version] || GEMSPEC.version.to_s).each_key do |name|
+      puts "pkg/#{name} verified"
+    end
   end
 
-  desc 'Push gems in pkg/ for VERSION (default: current) to rubygems.org, skipping platforms already published'
+  task :pull_all, [:version] => :fetch
+
+  desc 'Fetch the verified release gems for VERSION (default: current) and push every platform to rubygems.org (resumable)'
   task :push_all, [:version] do |_t, args|
     version = args[:version] || GEMSPEC.version.to_s
-    published = published_platforms(version)
-    pending = release_gems(version).reject { |_name, platform| published.include?(platform) }
+    gems = fetch_release(version)
+    published = published_versions.select { |v| v['number'] == version }.to_h { |v| [v['platform'], v['sha']] }
 
-    if pending.empty?
-      puts "#{GEMSPEC.name} #{version}: all #{release_gems(version).size} platforms already on rubygems.org"
-      next
+    pending = gems.reject do |name, (platform, sha)|
+      next false unless published.key?(platform)
+      abort "rubygems.org already has different bytes for #{name}" unless published[platform] == sha
+
+      puts "skip #{name}: already on rubygems.org"
+      true
     end
-
-    missing = pending.keys.reject { |name| File.exist?(File.join('pkg', name)) }
-    abort "Missing in pkg/ (run rake gems:pull_all[#{version}] first): #{missing.join(', ')}" unless missing.empty?
-
-    (release_gems(version).keys - pending.keys).each { |name| puts "skip #{name}: already on rubygems.org" }
     pending.each_key { |name| sh 'gem', 'push', File.join('pkg', name) }
+    puts "#{GEMSPEC.name} #{version}: every platform published"
   end
 end

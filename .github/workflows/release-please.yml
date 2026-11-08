@@ -84,6 +84,18 @@ jobs:
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" artifacts/*/*.gem --clobber --repo "$GITHUB_REPOSITORY"
 
+      # rake gems:push_all verifies every gem against this before pushing.
+      - name: Attach SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.gem' --dir release
+          (cd release && sha256sum -- *.gem > SHA256SUMS && cat SHA256SUMS)
+          gh release upload "$TAG" release/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
   publish-to-github-packages:
     needs:
       - release-please
