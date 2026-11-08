@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/seuros/planisphere/compare/planisphere-v0.1.2...planisphere-v0.1.3) (2026-11-08)
+
+
+### Features
+
+* PLANISPHERE_PUBLIC_URL overrides public_url ([e5af2e9](https://github.com/seuros/planisphere/commit/e5af2e957ac5e6ea36daa45bd4d658abe130b36e))
+
 ## [0.1.2](https://github.com/seuros/planisphere/compare/planisphere-v0.1.1...planisphere-v0.1.2) (2026-11-06)
 
 
