@@ -2,13 +2,14 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rama::extensions::ExtensionsRef;
 use rama::http::service::web::response::IntoResponse;
 use rama::http::{HeaderMap, Request, Response};
 use rama::net::stream::SocketInfo;
 use rama::{Layer, Service};
-use throttle_machines::{GcraParams, KeyedGcra};
+use throttle_machines::{GcraPolicy, KeyedGcra};
 
 use crate::config::RateLimitConfig;
 use crate::server::AppError;
@@ -27,9 +28,24 @@ fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_forwarded: bool) -
     forwarded.or(peer)
 }
 
+/// `per_second` sustained, `burst` back to back from idle (0 and 1 both mean no burst).
+/// `None` for a rate no nanosecond interval can express (zero, negative, NaN, or past one
+/// call per nanosecond), which limits nothing.
+fn policy(per_second: f64, burst: u32) -> Option<GcraPolicy> {
+    let interval = Duration::try_from_secs_f64(per_second.recip()).ok()?;
+    GcraPolicy::new(interval, interval.checked_mul(burst.saturating_sub(1))?)
+}
+
+/// A keyed limiter and the epoch its `Duration` clock counts from.
+#[derive(Debug)]
+struct Limiter {
+    gcra: KeyedGcra<IpAddr>,
+    epoch: Instant,
+}
+
 #[derive(Debug, Clone)]
 pub struct RateLimitLayer {
-    limiter: Arc<KeyedGcra<IpAddr>>,
+    limiter: Arc<Limiter>,
     stats: Arc<Stats>,
     trust_forwarded: bool,
 }
@@ -37,11 +53,9 @@ pub struct RateLimitLayer {
 impl RateLimitLayer {
     /// `None` when disabled (`requests_per_sec = 0`).
     pub fn from_config(config: &RateLimitConfig, stats: Arc<Stats>) -> Option<Self> {
-        (config.requests_per_sec > 0.0).then(|| Self {
-            limiter: Arc::new(KeyedGcra::new(GcraParams::from_rate(
-                config.requests_per_sec,
-                config.burst,
-            ))),
+        let policy = policy(config.requests_per_sec, config.burst)?;
+        Some(Self {
+            limiter: Arc::new(Limiter { gcra: KeyedGcra::new(policy), epoch: Instant::now() }),
             trust_forwarded: config.trust_x_forwarded_for,
             stats,
         })
@@ -64,7 +78,7 @@ impl<S> Layer<S> for RateLimitLayer {
 #[derive(Debug, Clone)]
 pub struct RateLimit<S> {
     inner: S,
-    limiter: Arc<KeyedGcra<IpAddr>>,
+    limiter: Arc<Limiter>,
     stats: Arc<Stats>,
     trust_forwarded: bool,
 }
@@ -88,12 +102,12 @@ where
                 tracing::debug!("no client address on request; not rate limited");
                 return self.inner.serve(req).await;
             };
-            let decision = self.limiter.check(&client);
-            if !decision.allowed {
-                tracing::debug!(%client, retry_after = decision.retry_after, "rate limited");
+            let now = self.limiter.epoch.elapsed();
+            if let Err(refusal) = self.limiter.gcra.check(&client, now) {
+                let retry_after = self.limiter.gcra.retry_after(&client, now).as_secs_f64();
+                tracing::debug!(%client, %refusal, retry_after, "rate limited");
                 Stats::bump(&self.stats.rate_limited);
-                return Ok(AppError::RateLimited { retry_after_secs: decision.retry_after }
-                    .into_response());
+                return Ok(AppError::RateLimited { retry_after_secs: retry_after }.into_response());
             }
         }
         self.inner.serve(req).await
