@@ -47,7 +47,7 @@ pub fn sign(alg: Algorithm, private_pem: &[u8], kid: Option<&str>, claims: &Valu
     let key = match alg {
         Algorithm::EdDSA => EncodingKey::from_ed_pem(private_pem),
         Algorithm::ES256 => EncodingKey::from_ec_pem(private_pem),
-        Algorithm::HS256 => Ok(EncodingKey::from_secret(private_pem)),
+        Algorithm::HS256 => EncodingKey::from_secret(private_pem),
         _ => unimplemented!("test signer supports EdDSA, ES256, HS256"),
     }
     .expect("test key");
