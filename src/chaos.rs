@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use rogue_machines::{Decision, EXPERIMENTS, Experiment, PER_MILLION, Rogue, Slot};
+use rogue_machines::{Decision, Draw, EXPERIMENTS, Experiment, PER_MILLION, Rogue, Slot};
 pub use rogue_machines::{Fault, Fraction};
 use serde::Serialize;
 
@@ -66,21 +66,21 @@ impl Default for Chaos {
     }
 }
 
-fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Chaos {
-    fn now_ns(&self) -> u64 {
-        nanos(self.epoch.elapsed())
+    fn now(&self) -> Duration {
+        self.epoch.elapsed()
     }
 
     /// A draw below `PER_MILLION`: splitmix64 over a counter, enough to spread faults.
-    fn draw(&self) -> u32 {
+    fn draw(&self) -> Option<Draw> {
         let mut z = self.draws.fetch_add(1, Ordering::Relaxed).wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        u32::try_from((z ^ (z >> 31)) % u64::from(PER_MILLION)).unwrap_or(0)
+        Draw::new(u32::try_from((z ^ (z >> 31)) % u64::from(PER_MILLION)).ok()?)
     }
 
     /// Make `fraction` of `layer`'s tile queries suffer `fault` for the next `duration`,
@@ -92,7 +92,7 @@ impl Chaos {
         fraction: Fraction,
         duration: Duration,
     ) -> Result<(), ChaosFull> {
-        let now = self.now_ns();
+        let now = self.now();
         let mut lab = self.lab.write().unwrap_or_else(PoisonError::into_inner);
         let Lab { rogue, slots } = &mut *lab;
         let slot = if let Some(&slot) = slots.get(layer) {
@@ -105,23 +105,22 @@ impl Chaos {
                 .ok_or(ChaosFull)?
         };
         slots.insert(layer.to_owned(), slot);
-        rogue.arm(slot, Experiment::new(fault, fraction, now.saturating_add(nanos(duration))));
+        rogue.arm(slot, Experiment::new(fault, fraction, now.saturating_add(duration)));
         drop(lab);
         Ok(())
     }
 
     /// End `layer`'s experiment, or every one; returns how many were live.
     pub fn disarm(&self, layer: Option<&str>) -> usize {
-        let now = self.now_ns();
+        let now = self.now();
         let mut lab = self.lab.write().unwrap_or_else(PoisonError::into_inner);
         let Lab { rogue, slots } = &mut *lab;
-        let ended: Vec<String> = slots
+        let ended = slots
             .iter()
             .filter(|(name, slot)| {
                 layer.is_none_or(|l| l == name.as_str()) && rogue.active(**slot, now).is_some()
             })
-            .map(|(name, _)| name.clone())
-            .collect();
+            .count();
         if let Some(layer) = layer {
             if let Some(slot) = slots.remove(layer) {
                 rogue.disarm(slot);
@@ -131,7 +130,7 @@ impl Chaos {
             rogue.disarm_all();
         }
         drop(lab);
-        ended.len()
+        ended
     }
 
     /// Run before `layer`'s tile query: waits out a delay, or says to fail or garble.
@@ -144,14 +143,16 @@ impl Chaos {
             let Some(&slot) = lab.slots.get(layer) else {
                 return Outcome::Run;
             };
-            lab.rogue.decide(slot, self.now_ns(), self.draw())
+            // The modulo keeps every draw in range.
+            let Some(draw) = self.draw() else { return Outcome::Run };
+            lab.rogue.decide(slot, self.now(), draw)
         };
         match decision {
             Decision::Pass => Outcome::Run,
             Decision::Inject(Fault::Raise) => Outcome::Fail,
             Decision::Inject(Fault::Garble) => Outcome::Garble,
-            Decision::Inject(Fault::Delay { ns }) => {
-                tokio::time::sleep(Duration::from_nanos(ns)).await;
+            Decision::Inject(Fault::Delay(delay)) => {
+                tokio::time::sleep(delay).await;
                 Outcome::Run
             }
         }
@@ -159,7 +160,7 @@ impl Chaos {
 
     /// Live experiments, by layer.
     pub fn report(&self) -> Vec<Armed> {
-        let now = self.now_ns();
+        let now = self.now();
         let lab = self.lab.read().unwrap_or_else(PoisonError::into_inner);
         let mut armed: Vec<Armed> = lab
             .slots
@@ -168,7 +169,7 @@ impl Chaos {
                 let experiment = lab.rogue.active(slot, now)?;
                 let (fault, delay_ms) = match experiment.fault {
                     Fault::Raise => ("raise", None),
-                    Fault::Delay { ns } => ("delay", Some(ns / 1_000_000)),
+                    Fault::Delay(delay) => ("delay", Some(millis(delay))),
                     Fault::Garble => ("garble", None),
                 };
                 Some(Armed {
@@ -176,7 +177,7 @@ impl Chaos {
                     fault,
                     delay_ms,
                     percent: f64::from(experiment.fraction.millionths()) / 10_000.0,
-                    expires_in_ms: experiment.expires_at_ns.saturating_sub(now) / 1_000_000,
+                    expires_in_ms: millis(experiment.expires_at.saturating_sub(now)),
                 })
             })
             .collect();

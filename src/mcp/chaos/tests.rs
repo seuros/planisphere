@@ -13,7 +13,10 @@ use crate::server::AppError;
 
 #[test]
 fn delay_needs_a_bounded_duration() {
-    assert_eq!(fault(FaultKind::Delay, Some(250)).ok(), Some(Fault::Delay { ns: 250_000_000 }));
+    assert_eq!(
+        fault(FaultKind::Delay, Some(250)).ok(),
+        Some(Fault::Delay(Duration::from_millis(250)))
+    );
     assert_matches!(fault(FaultKind::Delay, None), Err(ToolError::InvalidArguments(_)));
     assert_matches!(fault(FaultKind::Delay, Some(0)), Err(ToolError::InvalidArguments(_)));
     assert_matches!(

@@ -68,7 +68,9 @@ fn fault(kind: FaultKind, delay_ms: Option<u64>) -> Result<Fault, ToolError> {
     match (kind, delay_ms) {
         (FaultKind::Raise, _) => Ok(Fault::Raise),
         (FaultKind::Garble, _) => Ok(Fault::Garble),
-        (FaultKind::Delay, Some(ms @ 1..=MAX_DELAY_MS)) => Ok(Fault::Delay { ns: ms * 1_000_000 }),
+        (FaultKind::Delay, Some(ms @ 1..=MAX_DELAY_MS)) => {
+            Ok(Fault::Delay(Duration::from_millis(ms)))
+        }
         (FaultKind::Delay, _) => Err(ToolError::InvalidArguments(format!(
             "delay needs delay_ms between 1 and {MAX_DELAY_MS}"
         ))),

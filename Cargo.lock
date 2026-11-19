@@ -3436,9 +3436,9 @@ dependencies = [
 
 [[package]]
 name = "rogue-machines"
-version = "0.2.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "670d7acbd70473b6e8744cdce4bef029551925825d5fb8312d54fbff698a0a32"
+checksum = "3fa24c91335ecc39470d3386142f389c7a60f150484251a95bb4d12f5043641e"
 
 [[package]]
 name = "roxmltree"

@@ -38,7 +38,7 @@ async fn a_share_reaches_about_that_many_queries() {
 async fn a_delay_waits_then_runs() {
     let chaos = Chaos::default();
     let delay = Duration::from_millis(30);
-    chaos.arm("cities", Fault::Delay { ns: nanos(delay) }, Fraction::ALL, MINUTE).expect("slot");
+    chaos.arm("cities", Fault::Delay(delay), Fraction::ALL, MINUTE).expect("slot");
     let started = Instant::now();
     assert_eq!(chaos.before_query("cities").await, Outcome::Run);
     assert!(started.elapsed() >= delay);
@@ -60,7 +60,7 @@ fn rearming_a_layer_replaces_its_experiment() {
     chaos
         .arm(
             "cities",
-            Fault::Delay { ns: 5_000_000 },
+            Fault::Delay(Duration::from_millis(5)),
             Fraction::new(500_000).expect("share"),
             MINUTE,
         )
