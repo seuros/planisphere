@@ -332,6 +332,10 @@ impl Config {
                 "database.iam_auth needs TLS: set sslmode=require, verify-ca or verify-full",
             ))?;
         }
+        (self.tiles.queue_target_ms > 0)
+            .ok_or(ConfigError::Invalid("tiles.queue_target_ms must be > 0"))?;
+        (self.tiles.queue_interval_ms > 0)
+            .ok_or(ConfigError::Invalid("tiles.queue_interval_ms must be > 0"))?;
         let limit = &self.rate_limit;
         (limit.requests_per_sec.is_finite() && limit.requests_per_sec >= 0.0)
             .ok_or(ConfigError::Invalid("rate_limit.requests_per_sec must be >= 0"))?;

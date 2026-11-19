@@ -64,6 +64,7 @@ pub fn app_with(catalog: Catalog) -> App {
             std::time::Duration::from_millis(50),
             std::time::Duration::from_millis(500),
             std::time::Duration::from_secs(2),
-        ),
+        )
+        .expect("valid admission"),
     }
 }

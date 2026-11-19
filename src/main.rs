@@ -101,7 +101,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         "planisphere starting"
     );
     let stats = std::sync::Arc::new(status::Stats::default());
-    let admission = admission(&config);
+    let admission = admission(&config)?;
     let app = server::App {
         pool,
         catalog: catalog::Live::new(catalog, source),
@@ -164,7 +164,7 @@ fn print_check(
 }
 
 /// Start at one tile query per pooled connection; AIMD moves it up to the bulkhead.
-fn admission(config: &Config) -> admission::Admission {
+fn admission(config: &Config) -> Result<admission::Admission, config::ConfigError> {
     let ms = std::time::Duration::from_millis;
     let ceiling = u32::try_from(db::max_concurrency(&config.database)).unwrap_or(u32::MAX);
     let initial = u32::try_from(config.database.pool_size).unwrap_or(u32::MAX);
@@ -175,4 +175,5 @@ fn admission(config: &Config) -> admission::Admission {
         ms(config.tiles.queue_interval_ms),
         ms(config.tiles.queue_max_wait_ms),
     )
+    .ok_or(config::ConfigError::Invalid("tiles.queue_target_ms and queue_interval_ms must be > 0"))
 }

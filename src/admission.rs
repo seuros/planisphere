@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use shed_machines::{Aimd, Bounds, Codel, Controller, Sample, Verdict};
+use shed_machines::{Aimd, Backoff, Bounds, Codel, Controller, Outcome, Sample, Verdict};
 use tokio::sync::Semaphore;
 
 /// `AppError::Unavailable` reason for a refused tile query (503 with Retry-After).
@@ -63,21 +63,20 @@ pub struct AdmissionStatus {
 
 impl Admission {
     /// `initial` and `ceiling` bound the concurrency limit; `target`/`interval` are
-    /// `CoDel`'s; `max_wait` caps any one wait.
+    /// `CoDel`'s; `max_wait` caps any one wait. `None` for a zero `target` or `interval`.
     pub fn new(
         initial: u32,
         ceiling: u32,
         target: Duration,
         interval: Duration,
         max_wait: Duration,
-    ) -> Self {
-        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+    ) -> Option<Self> {
         let ceiling = ceiling.max(1);
         let initial = initial.clamp(1, ceiling);
-        Self {
+        Some(Self {
             state: Mutex::new(State {
-                control: Aimd::new(Bounds::new(1, ceiling), initial),
-                codel: Codel::new(ns(target), ns(interval)),
+                control: Aimd::new(Bounds::new(1, ceiling)?, initial, Backoff::default())?,
+                codel: Codel::new(target, interval)?,
                 in_flight: 0,
                 debt: 0,
             }),
@@ -85,15 +84,11 @@ impl Admission {
             epoch: Instant::now(),
             max_wait,
             shed: AtomicU64::new(0),
-        }
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn now_ns(&self) -> u64 {
-        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// Wait for a slot, or be refused.
@@ -103,9 +98,10 @@ impl Admission {
             self.shed.fetch_add(1, Ordering::Relaxed);
             return Err(Refused::Timeout);
         };
-        let sojourn = u64::try_from(enqueued.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let sojourn = enqueued.elapsed();
         let mut state = self.lock();
-        if state.codel.admit(sojourn, self.now_ns()) == Verdict::Shed {
+        // Read under the lock, so time never regresses; a refusal would admit.
+        if state.codel.admit(sojourn, self.epoch.elapsed()) == Ok(Verdict::Shed) {
             drop(state);
             // Dropping the slot hands it straight to the next waiter.
             drop(slot);
@@ -165,14 +161,11 @@ pub struct Permit<'a> {
 
 impl Permit<'_> {
     pub fn finish(mut self, overloaded: bool) {
-        let rtt = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let sample = if overloaded {
-            Sample::overload(rtt, self.in_flight)
-        } else {
-            Sample::ok(rtt, self.in_flight)
-        };
+        let outcome = if overloaded { Outcome::Overload } else { Outcome::Ok };
+        // `in_flight` counts this query, so the sample always exists.
+        let sample = Sample::new(self.started.elapsed(), self.in_flight, outcome);
         self.finished = true;
-        self.admission.release(Some(sample));
+        self.admission.release(sample);
     }
 }
 

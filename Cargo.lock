@@ -1906,7 +1906,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "shed-machines",
+ "shed-machines 0.2.1",
  "state-machines",
  "strum",
  "subtle",
@@ -2398,7 +2398,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "shed-machines",
+ "shed-machines 0.5.0",
  "tempfile",
  "thiserror",
  "throttle-machines 0.6.0",
@@ -3786,6 +3786,12 @@ name = "shed-machines"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "471066e8c183f9c5c10b5a46e2f7f10bba1233751c9a0c7e2cd6cae755cd8aaf"
+
+[[package]]
+name = "shed-machines"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59bffd674aae5e7b76ad59acdef0cc58ed99f2f6049ef6a245ab8b5e52713080"
 
 [[package]]
 name = "shlex"

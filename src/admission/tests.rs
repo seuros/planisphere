@@ -13,7 +13,7 @@ fn gate(
     interval: Duration,
     max_wait: Duration,
 ) -> Arc<Admission> {
-    Arc::new(Admission::new(initial, ceiling, target, interval, max_wait))
+    Arc::new(Admission::new(initial, ceiling, target, interval, max_wait).expect("valid gate"))
 }
 
 #[tokio::test]
