@@ -142,7 +142,7 @@ pub fn snapshot(app: &App) -> Status {
     Status {
         version: env!("CARGO_PKG_VERSION"),
         uptime_secs: s.started.elapsed().as_secs(),
-        circuit: app.breaker.state_name(),
+        circuit: app.breaker.state().name(),
         pool: PoolStatus {
             max_size: pool.max_size,
             size: pool.size,
@@ -194,8 +194,8 @@ pub fn snapshot(app: &App) -> Status {
 /// The `#status` element patched into the page on every tick.
 pub fn render(status: &Status) -> String {
     let circuit_class = match status.circuit {
-        "Closed" => "ok",
-        "HalfOpen" => "warn",
+        "closed" => "ok",
+        "half_open" => "warn",
         _ => "bad",
     };
     let t = &status.tiles;

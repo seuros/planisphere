@@ -268,7 +268,7 @@ impl Tools {
             bytes: body.len(),
             empty: body.is_empty(),
             db_ms: started.elapsed().as_secs_f64() * 1000.0,
-            circuit: self.app.breaker.state_name().to_owned(),
+            circuit: self.app.breaker.state().name().to_owned(),
         };
         Ok(result)
     }

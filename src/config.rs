@@ -317,7 +317,8 @@ impl Config {
         let breaker = &self.database.breaker;
         (breaker.failure_threshold > 0)
             .ok_or(ConfigError::Invalid("database.breaker.failure_threshold must be > 0"))?;
-        (breaker.window_secs > 0.0)
+        std::time::Duration::try_from_secs_f64(breaker.window_secs)
+            .is_ok_and(|window| !window.is_zero())
             .ok_or(ConfigError::Invalid("database.breaker.window_secs must be > 0"))?;
         (breaker.open_secs > 0)
             .ok_or(ConfigError::Invalid("database.breaker.open_secs must be > 0"))?;

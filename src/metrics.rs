@@ -213,7 +213,11 @@ pub fn render(status: &Status, timings: &LayerTimings) -> String {
         "gauge",
         "1 while the database circuit is open.",
     );
-    line(&mut out, "planisphere_database_circuit_open", u64::from(status.circuit == "Open"));
+    line(
+        &mut out,
+        "planisphere_database_circuit_open",
+        u64::from(status.circuit == breaker_machines::State::Open.name()),
+    );
     let p = &status.pool;
     family(
         &mut out,

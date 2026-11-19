@@ -3,6 +3,8 @@
 use std::assert_matches;
 use std::collections::BTreeMap;
 
+use breaker_machines::State;
+
 use super::*;
 use crate::db::DbError;
 use crate::layers::resolve;
@@ -48,7 +50,7 @@ async fn injected_failures_open_the_circuit_without_a_database() {
         Some(AppError::Unavailable { reason: "circuit open", .. }),
         "five injected failures open the circuit: {errors:?}"
     );
-    assert_eq!(app.breaker.state_name(), "Open");
+    assert_eq!(app.breaker.state(), State::Open);
 }
 
 #[tokio::test]

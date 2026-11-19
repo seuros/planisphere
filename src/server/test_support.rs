@@ -42,7 +42,7 @@ pub fn app_with(catalog: Catalog) -> App {
                 function_schemas: Vec::new(),
             },
         ),
-        breaker: crate::db::breaker(&database),
+        breaker: crate::db::breaker(&database).expect("valid breaker config"),
         stats: std::sync::Arc::default(),
         events: crate::events::Hub::default(),
         cache: crate::cache::TileCache::new(&crate::config::TilesConfig::default()),

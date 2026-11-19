@@ -111,7 +111,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         timings: metrics::LayerTimings::default(),
         slow_tile: std::time::Duration::from_millis(config.tiles.slow_ms),
         shutdown: tokio::sync::watch::Sender::new(false),
-        breaker: db::breaker(&config.database),
+        breaker: db::breaker(&config.database)?,
         retry_after_secs: u64::from(config.database.breaker.open_secs),
         public_url: config.public_url,
         cache_max_age_secs: config.tiles.cache_max_age_secs,

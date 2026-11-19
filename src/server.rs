@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use breaker_machines::{AsyncCircuitBreaker, CircuitError};
+use breaker_machines::{AsyncCircuitBreaker, CircuitError, Refusal};
 use deadpool_postgres::Pool;
 use rama::Layer as _;
 use rama::bytes::Bytes;
@@ -105,9 +105,10 @@ impl App {
             );
             if !matches!(
                 fetched,
-                Err(CircuitError::Open { .. }
-                    | CircuitError::HalfOpenLimitReached { .. }
-                    | CircuitError::BulkheadFull { .. })
+                Err(CircuitError::Refused {
+                    refusal: Refusal::Open | Refusal::Busy | Refusal::Full,
+                    ..
+                })
             ) {
                 let elapsed = started.elapsed();
                 self.stats.record_db(elapsed);
@@ -207,9 +208,11 @@ impl AppError {
                 NO_CONNECTION
             }
             CircuitError::Execution(e) => return Self::Db(e),
-            CircuitError::Open { .. } | CircuitError::HalfOpenLimitReached { .. } => "circuit open",
-            CircuitError::BulkheadFull { .. } => "too many concurrent tile queries",
-            CircuitError::Storage(_) => "circuit state unavailable",
+            CircuitError::Refused { refusal: Refusal::Open | Refusal::Busy, .. } => "circuit open",
+            CircuitError::Refused { refusal: Refusal::Full, .. } => {
+                "too many concurrent tile queries"
+            }
+            CircuitError::Refused { .. } | CircuitError::Storage(_) => "circuit state unavailable",
         };
         Self::Unavailable { reason, retry_after_secs }
     }
@@ -384,7 +387,7 @@ async fn status_stream(State(app): State<Arc<App>>) -> impl IntoResponse {
 
 /// Readiness: 503 while the database circuit is open, so load balancers drain this instance.
 async fn ready(State(app): State<Arc<App>>) -> Response {
-    let circuit = app.breaker.state_name();
+    let circuit = app.breaker.state().name();
     let status =
         if app.breaker.is_open() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     (status, Json(json!({ "database_circuit": circuit }))).into_response()

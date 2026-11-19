@@ -13,7 +13,7 @@ fn snapshot_reflects_counters_and_layers() {
     app.stats.record_db(Duration::from_millis(2));
 
     let status = snapshot(&app);
-    assert_eq!(status.circuit, "Closed");
+    assert_eq!(status.circuit, "closed");
     assert_eq!((status.tiles.ok, status.tiles.rate_limited), (2, 1));
     assert_eq!(status.tiles.avg_db_ms, Some(3.0));
     assert_eq!(status.layers[0].function, "tiles.roads");
@@ -42,7 +42,7 @@ fn render_escapes_and_classifies() {
     assert!(html.contains(r#"<tr class="ext-installed"><td>h3</td>"#), "installed extension row");
     assert!(html.contains("&quot;postgres&quot;"), "pg_cron note escaped");
 
-    status.circuit = "Open";
+    status.circuit = "open";
     status.tiles.server_error = 1;
     let html = render(&status);
     assert!(html.contains(r#"class="card bad"><h2>database circuit"#));

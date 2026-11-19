@@ -1,15 +1,15 @@
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 use std::time::Duration;
 
-use breaker_machines::{AsyncCircuitBreaker, PredicateClassifier};
+use breaker_machines::{AsyncCircuitBreaker, Policy, PredicateClassifier, Recovery, Threshold};
 use chrono_machines::{Exponential, Retry};
 use deadpool_postgres::{
     Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
 };
 use tokio_postgres::NoTls;
 
-use crate::config::DatabaseConfig;
+use crate::config::{ConfigError, DatabaseConfig};
 
 pub mod iam;
 pub mod tls;
@@ -115,24 +115,34 @@ pub const fn max_concurrency(config: &DatabaseConfig) -> usize {
     }
 }
 
+/// Half-open probes that must succeed before the circuit closes.
+const HALF_OPEN_SUCCESSES: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
+
 /// Breaker around tile queries. Trips only on database-health failures; see [`trips_breaker`].
-pub fn breaker(config: &DatabaseConfig) -> AsyncCircuitBreaker {
-    let breaker = &config.breaker;
-    let max_concurrency = max_concurrency(config);
-    AsyncCircuitBreaker::builder("postgis")
-        .failure_threshold(breaker.failure_threshold)
-        .failure_window_secs(breaker.window_secs)
-        .half_open_timeout_secs(f64::from(breaker.open_secs))
-        .max_concurrency(max_concurrency)
-        .jitter_factor(0.1)
-        .failure_classifier(Arc::new(PredicateClassifier::new(|ctx| {
+pub fn breaker(config: &DatabaseConfig) -> Result<AsyncCircuitBreaker, ConfigError> {
+    let policy = breaker_policy(config)
+        .ok_or(ConfigError::Invalid("database.breaker: threshold and window must be > 0"))?;
+    Ok(AsyncCircuitBreaker::builder("postgis", policy)
+        .classifier(PredicateClassifier::new(|ctx| {
             // Unknown error types are unexpected here; count them rather than hide them.
             ctx.error.downcast_ref::<DbError>().is_none_or(trips_breaker)
-        })))
+        }))
         .on_open(|name| tracing::warn!(circuit = name, "circuit opened: database unhealthy"))
         .on_half_open(|name| tracing::info!(circuit = name, "circuit half-open: probing database"))
         .on_close(|name| tracing::info!(circuit = name, "circuit closed: database healthy"))
-        .build_async()
+        .build_async())
+}
+
+/// Count threshold over the window, cooldown with 10% jitter, one probe at a time, and the
+/// bulkhead at [`max_concurrency`]. `None` for a zero threshold or window.
+fn breaker_policy(config: &DatabaseConfig) -> Option<Policy> {
+    let breaker = &config.breaker;
+    let failures = NonZeroU32::new(u32::try_from(breaker.failure_threshold).unwrap_or(u32::MAX))?;
+    let window = Duration::try_from_secs_f64(breaker.window_secs).ok()?;
+    let cooldown = Duration::from_secs(u64::from(breaker.open_secs));
+    let recovery = Recovery::new(cooldown, 0.1, HALF_OPEN_SUCCESSES, NonZeroU32::MIN)?;
+    let bulkhead = NonZeroU32::new(u32::try_from(max_concurrency(config)).unwrap_or(u32::MAX));
+    Policy::new(Threshold::new(Some(failures), None, 0)?, window, recovery, bulkhead)
 }
 
 /// Does this error say the database is overloaded, so fewer queries should run at once?

@@ -22,7 +22,7 @@ include = [
 [dependencies]
 ab_glyph = "0.2.32"
 anyhow = "1.0.104"
-breaker-machines = { version = "0.22.0", features = ["async"] }
+breaker-machines = { version = ">=0.27", features = ["async"] }
 chrono-machines = ">=0.13"
 color_quant = "2.0.0"
 deadpool-postgres = "0.14.2"
