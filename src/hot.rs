@@ -62,8 +62,10 @@ impl HotTiles {
 
     pub fn record(&self, layer: &str, (z, x, y): (u8, u32, u32)) {
         let key = TileKey { layer: self.intern(layer), z, x, y };
-        if let Ok(mut hitters) = self.hitters.try_lock() {
-            hitters.add(key);
+        if let Ok(mut hitters) = self.hitters.try_lock()
+            && let Err(refusal) = hitters.add(key)
+        {
+            tracing::debug!(%refusal, "hot tile not counted");
         }
     }
 
@@ -78,12 +80,12 @@ impl HotTiles {
             .into_iter()
             .take(limit)
             .map(|h| HotTile {
-                layer: layers.get(h.key.layer as usize).cloned().unwrap_or_default(),
-                z: h.key.z,
-                x: h.key.x,
-                y: h.key.y,
-                count: h.count,
-                overestimate: h.overestimate,
+                layer: layers.get(h.key().layer as usize).cloned().unwrap_or_default(),
+                z: h.key().z,
+                x: h.key().x,
+                y: h.key().y,
+                count: h.count(),
+                overestimate: h.overestimate(),
             })
             .collect();
         HotTilesReport { sampled, tiles }

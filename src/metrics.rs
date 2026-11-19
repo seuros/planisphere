@@ -64,8 +64,8 @@ pub struct Summary {
     pub max_ms: f64,
 }
 
-/// t-digest compression: about 100 centroids, sub-percent error at p99.
-const COMPRESSION: u16 = 100;
+/// Empty t-digest at compression 100: about 100 centroids, sub-percent error at p99.
+const EMPTY_DIGEST: TDigest = TDigest::new(100).expect("compression is at least MIN_COMPRESSION");
 
 /// One layer's timings: a histogram for Prometheus and a t-digest for quantiles.
 #[derive(Debug)]
@@ -76,7 +76,7 @@ struct LayerTiming {
 
 impl Default for LayerTiming {
     fn default() -> Self {
-        Self { histogram: Histogram::default(), digest: Mutex::new(TDigest::new(COMPRESSION)) }
+        Self { histogram: Histogram::default(), digest: Mutex::new(EMPTY_DIGEST) }
     }
 }
 
@@ -95,11 +95,11 @@ impl LayerTimings {
             layers.entry(layer.into()).or_default().clone()
         });
         timing.histogram.observe(elapsed);
-        timing
-            .digest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .add(elapsed.as_secs_f64() * 1000.0);
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        let mut digest = timing.digest.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(refusal) = digest.add(ms) {
+            tracing::debug!(%refusal, layer, "tile timing not recorded");
+        }
     }
 
     /// Count, mean, p50/p95/p99 and max; `None` before the layer's first query.

@@ -2518,9 +2518,12 @@ dependencies = [
 
 [[package]]
 name = "probabilistic-machines"
-version = "0.3.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "714278b9e87b586d6885633602395609af6f8313230ab11a03225247ad59b42c"
+checksum = "c8c9729d9005f48aafc4e75520754c7befb26146cd6cc42e3748f5e161f5cb71"
+dependencies = [
+ "sliderule-machines",
+]
 
 [[package]]
 name = "proc-macro-crate"
@@ -3861,6 +3864,12 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "sliderule-machines"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1948b9304f5981d079f774b7441cb6b1d5aa3da7af54854e25a256e9fd6a049b"
 
 [[package]]
 name = "smallvec"

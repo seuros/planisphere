@@ -33,7 +33,7 @@ mcp-host = { version = "0.18.0", features = ["http", "macros"] }
 moka = { version = "0.12.16", features = ["future"] }
 mvt-reader = "2.5.0"
 png = "0.18.1"
-probabilistic-machines = "0.3.0"
+probabilistic-machines = ">=0.6"
 rand = "0.10"
 rama = { version = "0.4.0", default-features = false, features = ["std", "http", "http-backend", "tcp", "rustls", "ring", "compression"] }
 # Direct dependency for HttpServer: rama 0.4 re-exports it only under `http-full`,
