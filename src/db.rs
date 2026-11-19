@@ -1,8 +1,9 @@
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
 use breaker_machines::{AsyncCircuitBreaker, PredicateClassifier};
-use chrono_machines::{AsyncRetryable, ExponentialBackoff};
+use chrono_machines::{Exponential, Retry};
 use deadpool_postgres::{
     Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
 };
@@ -17,6 +18,12 @@ const MIN_SERVER_VERSION_NUM: i32 = 180_000;
 const MIN_POSTGIS: (u32, u32) = (3, 6);
 const POOL_WAIT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Startup probe backoff: 250ms doubling to 5s, full jitter.
+const PROBE_BACKOFF: Exponential =
+    match Exponential::new(Duration::from_millis(250), 2.0, Duration::from_secs(5), 1.0) {
+        Some(shape) => shape,
+        None => panic!("invalid probe backoff"),
+    };
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -170,19 +177,17 @@ fn sqlstate_trips(code: &str) -> bool {
 /// [`probe`] with exponential backoff on connection failures, for `serve` startup where the
 /// database may still be booting. Version and extension errors fail immediately.
 pub async fn probe_with_retry(pool: &Pool, attempts: u8) -> Result<String, DbError> {
-    let backoff = ExponentialBackoff::new()
-        .base_delay_ms(250)
-        .multiplier(2.0)
-        .max_delay_ms(5_000)
-        .max_attempts(attempts);
-    (|| probe(pool))
-        .retry_async(backoff)
-        .when(|error: &DbError| matches!(error, DbError::Acquire(_)))
-        .notify(|ctx| tracing::warn!(attempt = ctx.attempt, "database not ready, retrying"))
-        .call_async(|ms| tokio::time::sleep(Duration::from_millis(ms)))
-        .await
-        .map(chrono_machines::RetryOutcome::into_inner)
-        .map_err(chrono_machines::RetryError::into_cause)
+    let mut retry = Retry::new(PROBE_BACKOFF.into(), NonZeroU8::new(attempts));
+    loop {
+        match probe(pool).await {
+            Err(error @ DbError::Acquire(_)) => {
+                let Ok(delay) = retry.failed(rand::random()) else { return Err(error) };
+                tracing::warn!(attempt = retry.failures(), "database not ready, retrying");
+                tokio::time::sleep(delay).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// How planisphere's database role relates to row-level security.

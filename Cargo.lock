@@ -326,7 +326,7 @@ version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5bd70bc4a47f5cd89a1fd71365c78cc35fa2e7e71137819bc119b12f39c010fd"
 dependencies = [
- "chrono-machines",
+ "chrono-machines 0.10.0",
  "hashbrown 0.17.1",
  "spin 0.12.3",
  "state-machines",
@@ -463,6 +463,12 @@ checksum = "5d996487faa81efb79ce6f1e83220d1f2abb07ec2aeb2c6ff0f0608ad75c9746"
 dependencies = [
  "rand 0.10.3",
 ]
+
+[[package]]
+name = "chrono-machines"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048698e0b5e5af9301fc37849e441e8ec332c8275652f6566f06120fd598ed56"
 
 [[package]]
 name = "clang-sys"
@@ -2353,7 +2359,7 @@ dependencies = [
  "ab_glyph",
  "anyhow",
  "breaker-machines",
- "chrono-machines",
+ "chrono-machines 0.13.0",
  "color_quant",
  "deadpool-postgres",
  "geo-types",
@@ -2366,6 +2372,7 @@ dependencies = [
  "probabilistic-machines",
  "rama",
  "rama-http-backend",
+ "rand 0.10.3",
  "ring",
  "rogue-machines",
  "roxmltree",

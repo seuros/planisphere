@@ -2,10 +2,11 @@
 //! trigger in `sql/planisphere-reload.sql` (or any `NOTIFY planisphere_reload`). The MCP `reload`
 //! tool calls [`crate::catalog::Live::reload`] directly.
 
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono_machines::Policy;
+use chrono_machines::{Exponential, Retry};
 use rama::futures::{StreamExt, stream};
 use rama::graceful::ShutdownGuard;
 use tokio::sync::mpsc;
@@ -19,8 +20,12 @@ use crate::server::App;
 pub const CHANNEL: &str = "planisphere_reload";
 /// DDL arrives in bursts (a migration, a fixtures file); coalesce them into one reload.
 const DEBOUNCE: Duration = Duration::from_millis(500);
-const RECONNECT: Policy =
-    Policy { max_attempts: u8::MAX, base_delay_ms: 500, multiplier: 2.0, max_delay_ms: 30_000 };
+/// Listener reconnect: 500ms doubling to 30s, 20% jitter, never gives up.
+const RECONNECT: Exponential =
+    match Exponential::new(Duration::from_millis(500), 2.0, Duration::from_secs(30), 0.2) {
+        Some(shape) => shape,
+        None => panic!("invalid reconnect backoff"),
+    };
 
 pub fn spawn(app: &Arc<App>, notify_config: Listener, guard: &ShutdownGuard) {
     #[cfg(unix)]
@@ -66,25 +71,29 @@ async fn sighup(app: Arc<App>, guard: ShutdownGuard) {
 
 /// Holds one dedicated connection (pooled ones are recycled, which would drop the LISTEN).
 async fn listen(app: Arc<App>, config: Listener, guard: ShutdownGuard) {
-    let mut attempt: u8 = 0;
+    let mut reconnect = Retry::new(RECONNECT.into(), None);
     loop {
         let session = tokio::select! {
             () = guard.cancelled() => return,
-            session = listen_once(&app, &config, attempt > 0) => session,
+            session = listen_once(&app, &config, reconnect.failures() > 0) => session,
         };
         app.stats.listener_connected.store(false, std::sync::atomic::Ordering::Relaxed);
-        match session {
-            Ok(()) => attempt = 0,
+        let delay = match session {
+            Ok(()) => {
+                reconnect.succeeded();
+                RECONNECT.delay(NonZeroU8::MIN, rand::random())
+            }
             Err(error) => {
-                attempt = attempt.saturating_add(1);
+                // Unbounded: never refused.
+                let delay = reconnect.failed(rand::random()).unwrap_or(RECONNECT.max());
                 tracing::warn!(
                     error = crate::errors::chain(&error),
-                    attempt,
+                    attempt = reconnect.failures(),
                     "reload listener disconnected"
                 );
+                delay
             }
-        }
-        let delay = Duration::from_millis(RECONNECT.calculate_delay(attempt.max(1), 0.2));
+        };
         tokio::select! {
             () = guard.cancelled() => return,
             () = tokio::time::sleep(delay) => {}

@@ -23,7 +23,7 @@ include = [
 ab_glyph = "0.2.32"
 anyhow = "1.0.104"
 breaker-machines = { version = "0.22.0", features = ["async"] }
-chrono-machines = { version = "0.10.0", features = ["async"] }
+chrono-machines = ">=0.13"
 color_quant = "2.0.0"
 deadpool-postgres = "0.14.2"
 geo-types = "0.7"
@@ -34,6 +34,7 @@ moka = { version = "0.12.16", features = ["future"] }
 mvt-reader = "2.5.0"
 png = "0.18.1"
 probabilistic-machines = "0.3.0"
+rand = "0.10"
 rama = { version = "0.4.0", default-features = false, features = ["std", "http", "http-backend", "tcp", "rustls", "ring", "compression"] }
 # Direct dependency for HttpServer: rama 0.4 re-exports it only under `http-full`,
 # which drags in rama-dns (bindgen, libclang). rama 0.5 fixes the re-export.
