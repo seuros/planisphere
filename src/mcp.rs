@@ -38,7 +38,7 @@ pub enum McpSetupError {
     #[error("registering MCP tools")]
     Registration(#[from] RegistrationError),
     #[error("building the diagnose_layer tree")]
-    Tree(#[from] mcp_host::bt::BuildError),
+    Tree(#[from] mcp_host::bt::Refusal),
     #[error("registering diagnose_layer")]
     TreeRegistration(#[from] ToolRegistrationError),
 }

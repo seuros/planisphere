@@ -77,12 +77,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -239,12 +233,11 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "behavior-machines"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "710843b8516ad3c210b38b7b892befa1f559effc5daeff9df2a67c2af431a1c3"
+checksum = "19e739587d0770e8766cf952f42b26622354395bbc83fc15ebf1a76cd2052013"
 dependencies = [
  "state-machines",
- "thiserror",
 ]
 
 [[package]]
@@ -322,23 +315,11 @@ dependencies = [
 
 [[package]]
 name = "breaker-machines"
-version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bd70bc4a47f5cd89a1fd71365c78cc35fa2e7e71137819bc119b12f39c010fd"
-dependencies = [
- "chrono-machines 0.10.0",
- "hashbrown 0.17.1",
- "spin 0.12.3",
- "state-machines",
-]
-
-[[package]]
-name = "breaker-machines"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7fc81870e2f03b6cbd053df8dc52ad6216a86cb7c3d47d4440b52ca7f52114e8"
 dependencies = [
- "chrono-machines 0.13.0",
+ "chrono-machines",
  "periscope-machines",
  "state-machines",
 ]
@@ -464,15 +445,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "chrono-machines"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d996487faa81efb79ce6f1e83220d1f2abb07ec2aeb2c6ff0f0608ad75c9746"
-dependencies = [
- "rand 0.10.3",
 ]
 
 [[package]]
@@ -797,9 +769,9 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deadline-machines"
-version = "0.2.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88d306f3482f64bc5a0f1383fd14878a75ff9e0868c199483cdc15c679dc5477"
+checksum = "ef0dade0f43e6d4da638f67256515519eaad07374a4fb7cea2ea31d17e6859be"
 
 [[package]]
 name = "deadpool"
@@ -1061,6 +1033,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fair-machines"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27db5e39cf3aab3c41286e7fca2e87f138c34e7f464391f77b05654142c7b302"
+dependencies = [
+ "flow-machines",
+ "priority-machines",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1131,6 +1113,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-machines"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "762c59df44265a4181afd1ee4bd1f4a0b87b954b71cbd1bb128f3cbcaaccfac4"
+
+[[package]]
 name = "fluent-uri"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1150,7 +1138,7 @@ dependencies = [
  "fastrand",
  "futures-core",
  "futures-sink",
- "spin 0.9.9",
+ "spin",
 ]
 
 [[package]]
@@ -1164,12 +1152,6 @@ name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foreign-types"
@@ -1418,9 +1400,9 @@ dependencies = [
 
 [[package]]
 name = "harel-machines"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcebc289448746f774618df27ef10cd821a0b5f5c499aa9ef71309c5d04638fc"
+checksum = "c55c0689200ba712a0c4360a54ec8bac72ba928bc3229e558b1ebb1ea01a49d7"
 
 [[package]]
 name = "hashbrown"
@@ -1434,7 +1416,7 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "foldhash 0.1.5",
+ "foldhash",
 ]
 
 [[package]]
@@ -1442,11 +1424,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-dependencies = [
- "allocator-api2",
- "equivalent",
- "foldhash 0.2.0",
-]
 
 [[package]]
 name = "heck"
@@ -1793,7 +1770,7 @@ version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 dependencies = [
- "spin 0.9.9",
+ "spin",
 ]
 
 [[package]]
@@ -1886,48 +1863,68 @@ dependencies = [
 
 [[package]]
 name = "mcp-host"
-version = "0.18.0"
+version = "0.28.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a8ef4b7858ecdc9ccc7c2948c58a70532d32cd97d5b7e529ee5008d849a7076"
+checksum = "b27b175b24cbf6b706c0ab67a84638a0cc5a666dc1bf19868ee631c11d89acf7"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
  "behavior-machines",
- "breaker-machines 0.22.0",
+ "breaker-machines",
+ "chrono-machines",
  "dashmap",
  "deadline-machines",
+ "fair-machines",
  "fluent-uri",
  "ignore",
  "jiff",
  "mcp-host-macros",
+ "mcp-wire",
  "parking_lot",
  "rama",
  "rama-http-backend",
+ "rand 0.10.3",
  "schemars",
  "serde",
  "serde_json",
- "shed-machines 0.2.1",
+ "shed-machines",
  "state-machines",
  "strum",
  "subtle",
  "supervisor-machines",
  "thiserror",
- "throttle-machines 0.4.0",
+ "throttle-machines",
  "tokio",
  "uuid",
 ]
 
 [[package]]
 name = "mcp-host-macros"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8654d816325a2255b78f016b02cc977b3372a12824ad0d97538e217027acf4d6"
+checksum = "64cb8c917b41dfaf327a9c17e3164c20f4515dd882b66d6e642c2dab8a1fe6b7"
 dependencies = [
  "darling",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "mcp-wire"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998ae7830ef6d65c51adc4e627d8789c47c26e968657acf2047801bf6f69a0a1"
+dependencies = [
+ "fluent-uri",
+ "jiff",
+ "regex",
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2375,8 +2372,8 @@ version = "0.1.3"
 dependencies = [
  "ab_glyph",
  "anyhow",
- "breaker-machines 0.27.0",
- "chrono-machines 0.13.0",
+ "breaker-machines",
+ "chrono-machines",
  "color_quant",
  "deadpool-postgres",
  "geo-types",
@@ -2398,10 +2395,10 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "shed-machines 0.5.0",
+ "shed-machines",
  "tempfile",
  "thiserror",
- "throttle-machines 0.6.0",
+ "throttle-machines",
  "tiny-skia",
  "tokio",
  "tokio-postgres",
@@ -2515,6 +2512,12 @@ checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
+
+[[package]]
+name = "priority-machines"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4fe60b36f6dd77f7954cec7508b2a56ef13b845df99a95f76794602d89fe06d"
 
 [[package]]
 name = "probabilistic-machines"
@@ -3783,12 +3786,6 @@ dependencies = [
 
 [[package]]
 name = "shed-machines"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "471066e8c183f9c5c10b5a46e2f7f10bba1233751c9a0c7e2cd6cae755cd8aaf"
-
-[[package]]
-name = "shed-machines"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59bffd674aae5e7b76ad59acdef0cc58ed99f2f6049ef6a245ab8b5e52713080"
@@ -3916,12 +3913,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
-
-[[package]]
 name = "spki"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3933,9 +3924,9 @@ dependencies = [
 
 [[package]]
 name = "state-machines"
-version = "0.34.0"
+version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fa388b364efa05b312baf1580eddfb18f587e79bc27f16c248bd91d2b1741f9"
+checksum = "f2fb3f0428a4a79e7929cacf1186fea42291446987807a5136daae4161c13fcf"
 dependencies = [
  "state-machines-core",
  "state-machines-macro",
@@ -3943,19 +3934,15 @@ dependencies = [
 
 [[package]]
 name = "state-machines-core"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c4c5f387ceb2d1562a5dc93c28c1bad75305af92f84eee53325dde2b983b14"
-dependencies = [
- "serde",
- "serde_json",
-]
+checksum = "1d027fb20a763004675f678951c6c9537d9dbc2b26056c37d41cefb014e55daf"
 
 [[package]]
 name = "state-machines-macro"
-version = "0.34.0"
+version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "957a5b23c5e008070ebd493d8c3a57a267ce9fa0959a170b262d4859b5d719cf"
+checksum = "c16c56f4525fd7923580b96d7066341d3b10e772aa2e679e0c65b04881ba9439"
 dependencies = [
  "harel-machines",
  "proc-macro2",
@@ -4015,9 +4002,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supervisor-machines"
-version = "0.3.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caa09f4c832742b12448308467d596cbcb562d612c2565248637654c2083c260"
+checksum = "02848dc712fb1b9414f1471dcb3cd0167160848496d86dc1d6e4f0868054c5af"
 
 [[package]]
 name = "symlink"
@@ -4111,12 +4098,6 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "throttle-machines"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c50e07b444af786a95ac5585d03e3dc1b0e6919aa8bc7ee7564fe18529c7fdc7"
 
 [[package]]
 name = "throttle-machines"

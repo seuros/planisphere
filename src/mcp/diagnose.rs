@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use mcp_host::bt::{BuildError, Call, Node, Sample, Step, Threshold, TreeTool};
+use mcp_host::bt::{Call, Node, Refusal, Sample, Step, Threshold, TreeTool};
 use serde_json::{Value, json};
 
 use crate::render::{Crs, HALF_WORLD};
@@ -18,7 +18,7 @@ enum Depth {
     Max,
 }
 
-pub fn tool() -> Result<TreeTool, BuildError> {
+pub fn tool() -> Result<TreeTool, Refusal> {
     let probe = |depth: Depth, key: &'static str| -> Node<_> {
         // A failing probe is part of the diagnosis, not a reason to stop.
         Node::from(
