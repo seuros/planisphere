@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.7](https://github.com/seuros/planisphere/compare/planisphere-v0.1.6...planisphere-v0.1.7) (2026-11-21)
+
+
+### Bug Fixes
+
+* **geocoder:** narrow address_search by postcode, then city, before matching street names country-wide ([f04950c](https://github.com/seuros/planisphere/commit/f04950c9f9548df7a86451b61fd31adf4356d6ec))
+* **geocoder:** notify planisphere_reload after installing the functions so a running serve picks them up ([2153964](https://github.com/seuros/planisphere/commit/2153964768898cbd675d45aeba73f6d225c27c80))
+
 ## [0.1.6](https://github.com/seuros/planisphere/compare/planisphere-v0.1.5...planisphere-v0.1.6) (2026-11-21)
 
 
