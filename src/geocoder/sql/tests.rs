@@ -10,8 +10,7 @@ fn ext(trgm: Option<&str>) -> Extensions {
 fn every_placeholder_is_filled() {
     for e in [ext(Some("public")), ext(None)] {
         let sql = functions("planisphere_geocoder", &e);
-        let body = sql.lines().filter(|l| !l.starts_with("--")).collect::<Vec<_>>().join("\n");
-        assert!(!body.contains('@'), "{body}");
+        assert!(!sql.contains('@'), "{sql}");
         assert!(sql.contains("CREATE OR REPLACE FUNCTION \"planisphere_geocoder\".address_search(params jsonb) RETURNS jsonb"));
         assert!(sql.contains("CREATE OR REPLACE FUNCTION \"planisphere_geocoder\".address_reverse(params jsonb) RETURNS jsonb"));
     }
@@ -36,12 +35,17 @@ fn comments_are_planisphere_function_metadata() {
 #[test]
 fn street_matching_follows_pg_trgm() {
     let fuzzy = functions("geo", &ext(Some("extensions")));
-    assert!(fuzzy.contains("a.street OPERATOR(\"extensions\".%) v_street"));
-    assert!(fuzzy.contains("\"extensions\".similarity(a.street, v_street)"));
+    assert!(fuzzy.contains("d.street OPERATOR(\"extensions\".%) v_street"));
+    assert!(fuzzy.contains("\"extensions\".similarity(d.street, v_street)"));
+    assert!(
+        fuzzy
+            .contains("ORDER BY t.street OPERATOR(\"extensions\".<->) v_street, t.street LIMIT 10")
+    );
     assert!(fuzzy.contains("SET search_path = \"geo\", \"public\", \"extensions\", pg_temp"));
 
     let exact = functions("geo", &ext(None));
-    assert!(exact.contains("lower(a.street) = lower(v_street)"));
+    assert!(exact.contains("lower(d.street) = lower(v_street)"));
+    assert!(exact.contains("lower(t.street) = lower(v_street)"));
     assert!(!exact.contains("similarity("));
     assert!(exact.contains("SET search_path = \"geo\", \"public\", pg_temp"));
 
@@ -50,19 +54,49 @@ fn street_matching_follows_pg_trgm() {
 }
 
 #[test]
+fn search_narrows_by_postcode_then_city_then_country() {
+    let sql = functions("geo", &ext(Some("public")));
+    let postcode =
+        sql.find("a.postcode = v_postcode AND a.street IS NOT NULL").expect("postcode pass");
+    let city = sql.find("lower(a.city) = v_city AND a.street IS NOT NULL").expect("city pass");
+    let wide = sql.find("FROM \"geo\".streets t").expect("country-wide pass");
+    assert!(postcode < city && city < wide, "narrowest first");
+    let body: String = sql.lines().filter(|l| !l.trim_start().starts_with("--")).collect();
+    assert_eq!(body.matches("INTO cand").count(), 3, "one scored query per pass");
+    assert!(!sql.contains(
+        "FROM \"geo\".addresses a\n             WHERE a.country = v_country AND a.street OPERATOR"
+    ));
+}
+
+#[test]
 fn schema_ddl_picks_the_street_index() {
     let fuzzy = schema("geo", &ext(Some("public")));
-    assert!(fuzzy.contains("USING gin (street \"public\".gin_trgm_ops)"));
-    assert!(fuzzy.contains("DROP INDEX IF EXISTS \"geo\".addresses_street_lower_idx"));
+    assert!(fuzzy.contains(
+        "streets_trgm_idx ON \"geo\".streets \
+                   USING gist (street \"public\".gist_trgm_ops)"
+    ));
+    assert!(fuzzy.contains("DROP INDEX IF EXISTS \"geo\".streets_lower_idx"));
     let exact = schema("geo", &ext(None));
-    assert!(
-        exact.contains("addresses_street_lower_idx ON \"geo\".addresses (country, lower(street))")
-    );
-    assert!(!exact.contains("gin_trgm_ops"));
+    assert!(exact.contains(
+        "streets_lower_idx ON \"geo\".streets \
+                   (country, lower(street))"
+    ));
+    assert!(!exact.contains("gin_trgm_ops") && !exact.contains("gist_trgm_ops"));
     for ddl in [fuzzy, exact] {
         assert!(ddl.contains("geom \"public\".geography(Point, 4326) NOT NULL"));
         assert!(ddl.contains("USING gist (geom)"));
-        assert!(ddl.contains("(country, postcode)"));
+        assert!(ddl.contains("addresses (country, postcode)"));
+        assert!(ddl.contains("addresses (country, lower(city))"));
+        assert!(ddl.contains("addresses (country, street)"));
+        assert!(ddl.contains("DROP INDEX IF EXISTS \"geo\".addresses_street_trgm_idx"));
+        assert!(ddl.contains("CREATE INDEX IF NOT EXISTS"), "idempotent");
+        assert!(!ddl.contains("CREATE INDEX addresses"), "every index IF NOT EXISTS");
+        let drop =
+            ddl.find("DROP INDEX IF EXISTS \"geo\".addresses_street_trgm_idx").expect("drop");
+        assert!(
+            ddl[drop..].lines().all(|l| l.starts_with("DROP INDEX") || l.trim().is_empty()),
+            "dropping an addresses index locks readers out until commit: it comes last"
+        );
     }
 }
 

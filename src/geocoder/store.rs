@@ -62,6 +62,12 @@ pub async fn prune(
     .bind(keep)
     .fetch_all(&mut *tx)
     .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {s}.streets WHERE country <> ALL($1::text[])"
+    )))
+    .bind(keep)
+    .execute(&mut *tx)
+    .await?;
     let sources = sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {s}.sources WHERE country <> ALL($1::text[]) RETURNING country::text"
     )))
@@ -202,6 +208,18 @@ pub async fn replace(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {s}.streets WHERE country = $1::text")))
+        .bind(source.country)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {s}.streets (country, street, addresses) \
+         SELECT $1::text, street, count(*) FROM geocoder_staging \
+         WHERE street IS NOT NULL GROUP BY street"
+    )))
+    .bind(source.country)
+    .execute(&mut *tx)
+    .await?;
     let count = i64::try_from(rows).unwrap_or(i64::MAX);
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {s}.sources (country, region, url, md5, source_date, address_count, loaded_at) \
@@ -224,6 +242,7 @@ pub async fn replace(
 
 /// Refresh planner statistics after a load.
 pub async fn analyze(client: &mut PgConnection, schema: &str) -> Result<(), sqlx::Error> {
-    let analyze = format!("ANALYZE {}.addresses", sql::quote(schema));
+    let s = sql::quote(schema);
+    let analyze = format!("ANALYZE {s}.addresses, {s}.streets");
     sqlx::raw_sql(sqlx::AssertSqlSafe(analyze)).execute(client).await.map(drop)
 }

@@ -158,7 +158,10 @@ curl 'http://127.0.0.1:8080/functions/address_reverse?lat=49.6139&lng=6.1274'
 
 The street decides the match (similarity, an exact postcode and city); the house number
 then picks among that street's addresses, and without one the answer is the address
-nearest the street's centre (`precision: "street"`). With
+nearest the street's centre (`precision: "street"`). The search looks inside the given
+postcode first, then the given city, and across the whole country only when those cannot
+already hold the best answer; street names are matched in `<schema>.streets`, one row per
+distinct name, so a country-wide lookup stays fast on a France-sized load. With
 [`pg_trgm`](https://www.postgresql.org/docs/current/pgtrgm.html) installed, street names
 match fuzzily through a trigram index; without it they match exactly, ignoring case, and
 the sync says so. Invalid parameters raise errors that planisphere returns as `400`.

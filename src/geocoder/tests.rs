@@ -1,0 +1,205 @@
+//! Live tests for the geocoder's SQL: the narrowing passes of `address_search` and the
+//! `streets` table. They need a Postgres 18 with `PostGIS` and
+//! `pg_trgm` in `$PLANISPHERE_TEST_DATABASE_URL`:
+//! `cargo nextest run --run-ignored all geocoder::tests`.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::config::Config;
+
+const LIVE: &str = "PLANISPHERE_TEST_DATABASE_URL";
+
+/// A schema of its own, functions installed, the fixture country `ZZ` loaded through the
+/// same staging, `COPY` and swap as a real sync. Dropped by [`Fixture::drop_schema`].
+struct Fixture {
+    schema: String,
+    conn: PgConnection,
+}
+
+/// `(osm_id, housenumber, street, postcode, city)`.
+const ROWS: &[(i64, &str, &str, &str, &str)] = &[
+    (1, "348", "Rue Marcel Paul", "45770", "Saran"),
+    (2, "12", "Rue Marcel Paul", "45770", "Saran"),
+    (3, "348", "Rue Marcel Paul", "92000", "Nanterre"),
+    (4, "5", "Rue Marcelin Berthelot", "45770", "Saran"),
+    (5, "101", "Avenue des Champs-Élysées", "75008", "Paris"),
+    (6, "103", "Avenue des Champs-Élysées", "75008", "Paris"),
+    (7, "1", "Grande Rue", "10000", "Troyes"),
+];
+
+impl Fixture {
+    async fn new() -> Self {
+        let url = std::env::var(LIVE)
+            .unwrap_or_else(|_| panic!("set {LIVE} to a Postgres 18 with PostGIS and pg_trgm"));
+        let schema = format!("planisphere_geocoder_test_{:08x}", rand::random::<u32>());
+        let config = Config::parse(&format!(
+            "listen = \"127.0.0.1:1\"\n[database]\nurl = \"{url}\"\n\
+             [geocoder]\ncountries = []\nschema = \"{schema}\"\n"
+        ))
+        .expect("config");
+        let pool = crate::db::pool(&config.database, None).await.expect("pool");
+        let geocoder = config.geocoder.as_ref().expect("geocoder");
+        sync(geocoder, &config.functions, &pool).await.expect("install");
+
+        let mut conn = pool.get().await.expect("connection").detach();
+        let batch: Vec<extract::Address> = ROWS
+            .iter()
+            .map(|&(osm_id, number, street, postcode, city)| extract::Address {
+                osm_id,
+                housenumber: Some(number.to_owned()),
+                street: Some(street.to_owned()),
+                postcode: Some(postcode.to_owned()),
+                city: Some(city.to_owned()),
+                lon: 2.0 + f64::from(u8::try_from(osm_id).expect("small id")) / 1000.0,
+                lat: 48.0,
+            })
+            .collect();
+        let mut tx = sqlx::Connection::begin(&mut conn).await.expect("begin");
+        store::stage(&mut tx).await.expect("stage");
+        let (sender, receiver) = mpsc::channel(1);
+        sender.send(batch).await.expect("send");
+        drop(sender);
+        store::copy(&mut tx, receiver).await.expect("copy");
+        let source = store::Source {
+            country: "ZZ",
+            region: "zz",
+            url: "-",
+            md5: "-",
+            replication_timestamp: None,
+        };
+        store::replace(&mut tx, &schema, &source).await.expect("replace");
+        tx.commit().await.expect("commit");
+        store::analyze(&mut conn, &schema).await.expect("analyze");
+        Self { schema, conn }
+    }
+
+    async fn search(&mut self, params: Value) -> Value {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {}.address_search($1)",
+            sql::quote(&self.schema)
+        )))
+        .bind(params)
+        .fetch_one(&mut self.conn)
+        .await
+        .expect("address_search")
+    }
+
+    async fn drop_schema(mut self) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {} CASCADE",
+            sql::quote(&self.schema)
+        )))
+        .execute(&mut self.conn)
+        .await
+        .expect("cleanup");
+    }
+}
+
+fn hit(found: &Value) -> (Option<i64>, &str, f64) {
+    (
+        found["matched"]["osm_id"].as_i64(),
+        found["precision"].as_str().unwrap_or("none"),
+        found["score"].as_f64().unwrap_or(-1.0),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS and pg_trgm in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn search_narrows_by_postcode_city_or_country() {
+    let mut f = Fixture::new().await;
+    let cases = [
+        // Postcode pass: the same street in another postcode never competes.
+        (
+            json!({"country": "ZZ", "street": "rue Marcel Paul", "housenumber": "348", "postcode": "45770"}),
+            (Some(1), "address", 2.5),
+        ),
+        // A misspelt street still matches inside the postcode, and stops there.
+        (
+            json!({"country": "ZZ", "street": "rue Marcel Pol", "housenumber": "348", "postcode": "45770"}),
+            (Some(1), "address", 2.132),
+        ),
+        // City pass.
+        (
+            json!({"country": "ZZ", "street": "avenue des Champs-Élysées", "housenumber": "101", "city": "Paris"}),
+            (Some(5), "address", 2.25),
+        ),
+        // Country-wide pass.
+        (
+            json!({"country": "ZZ", "street": "Grande Rue", "housenumber": "1"}),
+            (Some(7), "address", 2.0),
+        ),
+        // A street missing from the postcode is found country-wide, without the bonus.
+        (
+            json!({"country": "ZZ", "street": "Grande Rue", "housenumber": "1", "postcode": "45770"}),
+            (Some(7), "address", 2.0),
+        ),
+        // A weak match inside the postcode (similarity 0.34 + 0.5) loses to the exact
+        // street elsewhere (1.0), as a full scan would decide.
+        (
+            json!({"country": "ZZ", "street": "Rue Marcelin Berthelot", "housenumber": "5", "postcode": "92000"}),
+            (Some(4), "address", 2.0),
+        ),
+        // The same with the city instead of the postcode.
+        (
+            json!({"country": "ZZ", "street": "Rue Marcelin Berthelot", "housenumber": "5", "city": "Nanterre"}),
+            (Some(4), "address", 2.0),
+        ),
+    ];
+    for (params, expected) in cases {
+        let found = f.search(params.clone()).await;
+        assert_eq!(hit(&found), expected, "{params} -> {found}");
+    }
+    f.drop_schema().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS and pg_trgm in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn search_keeps_street_and_postcode_precision() {
+    let mut f = Fixture::new().await;
+    let street =
+        f.search(json!({"country": "ZZ", "street": "Rue Marcel Paul", "postcode": "45770"})).await;
+    assert_eq!(street["precision"], "street", "{street}");
+    assert_eq!(street["matched"]["postcode"], "45770", "{street}");
+    assert_eq!(street["matched"]["street"], "Rue Marcel Paul", "{street}");
+    let postcode =
+        f.search(json!({"country": "ZZ", "postcode": "75008", "housenumber": "999"})).await;
+    assert_eq!(postcode["precision"], "postcode", "{postcode}");
+    let none = f.search(json!({"country": "ZZ", "street": "Zzyzx Boulevard"})).await;
+    assert_eq!(none, json!({}));
+    f.drop_schema().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS and pg_trgm in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn streets_follow_loads_and_are_backfilled() {
+    let mut f = Fixture::new().await;
+    let s = sql::quote(&f.schema);
+    let count = format!("SELECT count(*) FROM {s}.streets WHERE country = 'ZZ'");
+    let streets: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count.clone()))
+        .fetch_one(&mut f.conn)
+        .await
+        .expect("count");
+    assert_eq!(streets, 4, "one row per distinct name");
+
+    // A country loaded before the streets table existed.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DELETE FROM {s}.streets")))
+        .execute(&mut f.conn)
+        .await
+        .expect("empty streets");
+    let (ext, _) = store::extensions(&mut f.conn).await.expect("extensions");
+    store::prepare(&mut f.conn, &f.schema, &ext.expect("postgis")).await.expect("prepare");
+    let streets: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(count)).fetch_one(&mut f.conn).await.expect("count");
+    assert_eq!(streets, 4, "backfilled from addresses");
+
+    let pruned = store::prune(&mut f.conn, &f.schema, &[]).await.expect("prune");
+    assert_eq!(pruned, [("ZZ".to_owned(), 7)]);
+    let left: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {s}.streets")))
+            .fetch_one(&mut f.conn)
+            .await
+            .expect("count");
+    assert_eq!(left, 0, "pruned with the country");
+    f.drop_schema().await;
+}

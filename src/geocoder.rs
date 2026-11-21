@@ -227,3 +227,6 @@ async fn sync_country(
         elapsed: started.elapsed(),
     })
 }
+
+#[cfg(test)]
+mod tests;
