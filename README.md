@@ -116,6 +116,59 @@ The demo fixtures route over a street grid with pgRouting
 (`/functions/route?from=4.405,51.882&to=4.545,51.955`). They use only functions
 present in both pgRouting 3.8 (Amazon RDS) and 4.0.
 
+## Geocoder
+
+Street-level address lookups from OpenStreetMap, for the countries you opt into:
+
+```toml
+[functions]
+schemas = ["api", "planisphere_geocoder"]
+
+[geocoder]
+countries = ["LU"]
+```
+
+```sh
+planisphere geocoder sync   # one-shot: run it from cron, a systemd timer or a CronJob
+```
+
+For each country the sync resolves the whole-country extract in
+[Geofabrik's index](https://download.geofabrik.de/), streams the `.osm.pbf` to `data_dir`
+and checks it against the published `.md5` (an unchanged file is not downloaded again).
+It keeps the nodes tagged `addr:housenumber` or `addr:postcode`, `COPY`s them into a
+staging table, and replaces that country's rows in `<schema>.addresses` in one
+transaction, so readers never see a half-loaded country. Countries dropped from the list
+lose their rows. `<schema>.sources` records each country's extract, md5, OSM data date
+and row count. Luxembourg (a 48 MB extract) loads about 55,000 addresses in a few
+seconds once downloaded.
+
+The sync (re)installs two [query functions](#query-functions) in the schema, both
+`"public": true`:
+
+| Function | Parameters | Returns |
+|---|---|---|
+| `address_search` | `country` (required), `street`, `housenumber`, `postcode`, `city` | best match: `lat`, `lng`, `precision` (`address`, `street` or `postcode`), `score`, `matched` fields; `{}` when nothing matches |
+| `address_reverse` | `lat`, `lng` | nearest address with a house number within 100 m, with `distance_m`; `{}` when none |
+
+```sh
+curl 'http://127.0.0.1:8080/functions/address_search?country=LU&street=boulevard+royal&housenumber=10'
+curl 'http://127.0.0.1:8080/functions/address_reverse?lat=49.6139&lng=6.1274'
+```
+
+The street decides the match (similarity, an exact postcode and city); the house number
+then picks among that street's addresses, and without one the answer is the address
+nearest the street's centre (`precision: "street"`). With
+[`pg_trgm`](https://www.postgresql.org/docs/current/pgtrgm.html) installed, street names
+match fuzzily through a trigram index; without it they match exactly, ignoring case, and
+the sync says so. Invalid parameters raise errors that planisphere returns as `400`.
+
+The functions run with the caller's privileges: if `serve` connects as a different role
+than the sync, grant it `USAGE` on the schema and `SELECT` on its tables.
+
+Not yet: addresses on building outlines (ways and relations), which most countries map
+more than address nodes; scheduled refresh inside planisphere; geocoder state on
+`/status`.
+
 ## Authentication and tenant isolation
 
 Each app signs its own users' tokens, planisphere verifies them, and PostgreSQL enforces
@@ -358,6 +411,11 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | `wms.max_size`, `max_tiles` | 4096, 64 | GetMap limits |
 | `wms.font` | bundled Noto Sans | Label font (TrueType/OpenType), relative to the config file |
 | `mcp.enabled`, `token_env` | true, `PLANISPHERE_MCP_TOKEN` | |
+| `geocoder.countries` | (none) | ISO 3166-1 alpha-2 codes `geocoder sync` loads; see [Geocoder](#geocoder) |
+| `geocoder.schema` | `planisphere_geocoder` | address table and lookup functions |
+| `geocoder.data_dir` | `~/.cache/planisphere/geocoder` | extract downloads, relative to the config file |
+| `geocoder.index_url` | Geofabrik `index-v1-nogeom.json` | extract index |
+| `geocoder.extracts` | (none) | `CODE = "region-id"` for codes matching several extracts |
 
 `RUST_LOG` controls logging (default `info`).
 

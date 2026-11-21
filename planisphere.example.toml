@@ -68,3 +68,17 @@ leeway_secs = 30
 # Query functions: fn(params jsonb) RETURNS jsonb at /functions/{name}. Empty disables.
 [functions]
 schemas = ["api"]
+
+# Street-level geocoding from OpenStreetMap addresses. `planisphere geocoder sync` (a
+# one-shot job, run it from a scheduler) downloads each country's Geofabrik extract,
+# keeps the address nodes and replaces that country's rows; countries removed from the
+# list lose their rows. It installs address_search / address_reverse in `schema`: add
+# the schema to [functions] schemas to serve them. pg_trgm, when installed, enables fuzzy
+# street matching.
+# [geocoder]
+# countries = ["LU"]                  # ISO 3166-1 alpha-2
+# schema = "planisphere_geocoder"
+# data_dir = "osm"                    # relative to this file; unset = ~/.cache/planisphere/geocoder
+# index_url = "https://download.geofabrik.de/index-v1-nogeom.json"
+# [geocoder.extracts]                 # only for codes matching several extracts
+# PF = "polynesie-francaise"
