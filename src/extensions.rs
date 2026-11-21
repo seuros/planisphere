@@ -2,10 +2,10 @@
 //! detected so features can build on established extensions instead of reimplementing them.
 //! The list is bounded by what Amazon RDS for PostgreSQL 18 allows.
 
-use deadpool_postgres::Pool;
 use serde::Serialize;
+use sqlx::Row;
 
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 
 /// `(name, purpose)`; every entry is on the RDS for PostgreSQL 18 allow-list.
 pub const KNOWN: &[(&str, &str)] = &[
@@ -68,14 +68,23 @@ const SETTINGS_SQL: &str = "SELECT current_database(), \
     (SELECT setting FROM pg_settings WHERE name = 'cron.database_name')";
 
 pub async fn detect(pool: &Pool) -> Result<Vec<Extension>, DbError> {
-    let client = pool.get().await.map_err(DbError::Acquire)?;
+    let mut conn = pool.get().await?;
     let names: Vec<&str> = KNOWN.iter().map(|(name, _)| *name).collect();
-    let rows = client.query(CATALOG_SQL, &[&names]).await.map_err(DbError::Query)?;
-    let settings = client.query_one(SETTINGS_SQL, &[]).await.map_err(DbError::Query)?;
+    let rows = sqlx::query(CATALOG_SQL)
+        .bind(&names)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(DbError::Query)?;
+    let settings = sqlx::query(SETTINGS_SQL).fetch_one(&mut *conn).await.map_err(DbError::Query)?;
+    let rows = rows
+        .iter()
+        .map(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(DbError::Query)?;
     Ok(classify(&Catalog {
-        rows: rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect(),
-        current_database: settings.get(0),
-        cron_database: settings.get(1),
+        rows,
+        current_database: settings.try_get(0).map_err(DbError::Query)?,
+        cron_database: settings.try_get(1).map_err(DbError::Query)?,
     }))
 }
 

@@ -9,14 +9,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::SystemTime;
 
-use deadpool_postgres::Pool;
 use serde::Serialize;
 
 use rama::http::HeaderMap;
 
 use crate::auth::{self, AuthError, Claims, KeyError, Remotes, Verifier};
 use crate::config::AuthConfig;
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 use crate::extensions::{self, Extension};
 use crate::layers::{self, Layer};
 use crate::server::AppError;

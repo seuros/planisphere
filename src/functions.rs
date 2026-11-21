@@ -7,17 +7,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use deadpool_postgres::Pool;
 use rama::http::headers::ContentType;
 use rama::http::service::web::extract::{Path, Query, State};
 use rama::http::service::web::response::{Headers, IntoResponse, Json};
 use rama::http::{HeaderMap, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio_postgres::types::Type;
+use sqlx::Row;
 
 use crate::auth::Claims;
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 use crate::server::{App, AppError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,9 +56,18 @@ pub async fn discover(
     if schemas.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let client = pool.get().await.map_err(DbError::Acquire)?;
-    let rows = client.query(CATALOG_SQL, &[&schemas]).await.map_err(DbError::Query)?;
-    Ok(resolve(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2)))))
+    let mut conn = pool.get().await?;
+    let rows = sqlx::query(CATALOG_SQL)
+        .bind(schemas)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(DbError::Query)?;
+    let rows = rows
+        .iter()
+        .map(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(DbError::Query)?;
+    Ok(resolve(rows))
 }
 
 /// Catalog rows to functions; bad metadata and duplicate names are logged and skipped.
@@ -109,25 +117,35 @@ pub async fn call(
     params: &Value,
     claims: Option<&Claims>,
 ) -> Result<Value, DbError> {
-    let mut client = pool.get().await.map_err(DbError::Acquire)?;
-    let tx = client.transaction().await.map_err(DbError::Query)?;
+    let mut conn = pool.get().await?;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(DbError::Query)?;
     if let Some(claims) = claims {
-        tx.execute("SELECT set_config('request.jwt.claims', $1, true)", &[&&*claims.json])
+        sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
+            .bind(&*claims.json)
+            .execute(&mut *tx)
             .await
             .map_err(DbError::Query)?;
     }
-    let row =
-        tx.query_typed(&function.sql, &[(params, Type::JSONB)]).await.map_err(DbError::Query)?;
+    // Unnamed and `jsonb`-typed; the SQL was built at discovery from quoted identifiers.
+    let row = sqlx::query(sqlx::AssertSqlSafe(function.sql.as_str()))
+        .persistent(false)
+        .bind(sqlx::types::Json(params))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DbError::Query)?;
     tx.commit().await.map_err(DbError::Query)?;
-    Ok(row.first().and_then(|r| r.get::<_, Option<Value>>(0)).unwrap_or(Value::Null))
+    let value: Option<Value> =
+        row.map(|r| r.try_get(0)).transpose().map_err(DbError::Query)?.flatten();
+    Ok(value.unwrap_or(Value::Null))
 }
 
 /// `RAISE EXCEPTION` and data errors are the caller's fault (bad parameters, no route):
 /// a 400 with the function's own message. Anything else is a server error.
 fn caller_error(error: &DbError) -> Option<String> {
     let DbError::Query(e) = error else { return None };
-    let db = e.as_db_error()?;
-    let class = &db.code().code()[..2];
+    let db = e.as_database_error()?;
+    let code = db.code()?;
+    let class = code.get(..2)?;
     matches!(class, "P0" | "22" | "23").then(|| db.message().to_owned())
 }
 

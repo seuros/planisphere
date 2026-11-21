@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use deadpool_postgres::Pool;
 use serde::Serialize;
+use sqlx::Row;
+use sqlx::postgres::PgRow;
 
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 use crate::layers::Layer;
 
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
@@ -27,45 +28,45 @@ pub async fn database_stats<'a>(
     layers: impl IntoIterator<Item = &'a Layer>,
 ) -> Result<BTreeMap<String, DatabaseStats>, DbError> {
     let layers: Vec<&Layer> = layers.into_iter().collect();
-    let client = pool.get().await.map_err(DbError::Acquire)?;
-    let available: bool = client
-        .query_one("SELECT to_regclass('pg_stat_statements') IS NOT NULL", &[])
+    let mut conn = pool.get().await?;
+    let available: bool = sqlx::query("SELECT to_regclass('pg_stat_statements') IS NOT NULL")
+        .fetch_one(&mut *conn)
         .await
-        .map_err(DbError::Query)?
-        .get(0);
+        .and_then(|row| row.try_get(0))
+        .map_err(DbError::Query)?;
     if !available {
         return Ok(BTreeMap::new());
     }
     let queries: Vec<&str> = layers.iter().map(|l| l.sql.as_str()).collect();
-    let rows = client
-        .query(
+    let rows = sqlx::query(
             "SELECT query, sum(calls)::bigint, sum(total_exec_time) / nullif(sum(calls), 0),
                     max(stddev_exec_time), max(max_exec_time), sum(rows)::bigint,
                     sum(shared_blks_hit)::float8, sum(shared_blks_read)::float8
              FROM pg_stat_statements
              WHERE query = ANY($1) AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
              GROUP BY query",
-            &[&queries],
         )
+        .bind(&queries)
+        .fetch_all(&mut *conn)
         .await
         .map_err(DbError::Query)?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            let query: &str = row.get(0);
-            let layer = layers.iter().find(|l| l.sql == query)?;
-            let (hit, read): (f64, f64) = (row.get(6), row.get(7));
-            Some((
-                layer.id.clone(),
-                DatabaseStats {
-                    calls: row.get(1),
-                    mean_ms: row.get::<_, Option<f64>>(2).unwrap_or(0.0),
-                    stddev_ms: row.get(3),
-                    max_ms: row.get(4),
-                    rows: row.get(5),
-                    cache_hit_ratio: (hit + read > 0.0).then(|| hit / (hit + read)),
-                },
-            ))
-        })
-        .collect())
+    let mut out = BTreeMap::new();
+    for row in &rows {
+        let query: &str = row.try_get(0).map_err(DbError::Query)?;
+        let Some(layer) = layers.iter().find(|l| l.sql == query) else { continue };
+        out.insert(layer.id.clone(), stats(row).map_err(DbError::Query)?);
+    }
+    Ok(out)
+}
+
+fn stats(row: &PgRow) -> Result<DatabaseStats, sqlx::Error> {
+    let (hit, read): (f64, f64) = (row.try_get(6)?, row.try_get(7)?);
+    Ok(DatabaseStats {
+        calls: row.try_get(1)?,
+        mean_ms: row.try_get::<Option<f64>, _>(2)?.unwrap_or(0.0),
+        stddev_ms: row.try_get(3)?,
+        max_ms: row.try_get(4)?,
+        rows: row.try_get(5)?,
+        cache_hit_ratio: (hit + read > 0.0).then(|| hit / (hit + read)),
+    })
 }

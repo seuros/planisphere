@@ -1,32 +1,28 @@
-//! libpq-compatible TLS for `PostgreSQL`. Operators paste libpq connection strings, so
-//! `sslmode`, `sslrootcert`, `sslcert` and `sslkey` mean what libpq says they mean:
+//! libpq-compatible connection strings and TLS for `PostgreSQL`. Operators paste libpq
+//! connection strings (URLs or `key=value` lists), so `sslmode`, `sslrootcert`, `sslcert` and
+//! `sslkey` mean what libpq says they mean:
 //!
 //! | `sslmode`     | encrypted | server verified                                   |
 //! |---------------|-----------|---------------------------------------------------|
 //! | `disable`     | no        | –                                                 |
 //! | `prefer`      | if offered| no (falls back to plaintext)                      |
 //! | `require`     | yes       | no, unless `sslrootcert` is set (then `verify-ca`)|
-//! | `verify-ca`   | yes       | certificate chain against `sslrootcert`           |
+//! | `verify-ca`   | yes       | certificate chain, host name not checked          |
 //! | `verify-full` | yes       | chain and host name (use this with Amazon RDS)    |
 //!
-//! tokio-postgres only knows disable/prefer/require; the verify modes are enforced here,
-//! in the rustls certificate verifier. Without `sslrootcert`, verification uses the
-//! operating system's trust store (RDS needs its CA bundle passed explicitly).
+//! sqlx's rustls backend does the handshake and verification. It trusts the operating
+//! system's trust store plus `sslrootcert` when given (libpq trusts only `sslrootcert`): with
+//! a pinned CA bundle, `verify-full` still requires the RDS host name, but `verify-ca` would
+//! accept any publicly trusted certificate, so prefer `verify-full`. Certificate and key files
+//! are read and checked here, once, so a bad path fails at startup.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
 
-use rustls::client::WebPkiServerVerifier;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, ring};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
-};
-use tokio_postgres::config::SslMode;
-use tokio_postgres_rustls::MakeRustlsConnect;
+use rustls::RootCertStore;
+use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -70,28 +66,33 @@ pub enum TlsError {
     #[error("unknown sslmode {0:?}")]
     Mode(String),
     #[error("invalid database.url")]
-    Url(#[source] tokio_postgres::Error),
+    Url(#[source] sqlx::Error),
     #[error("reading {path}")]
     Read {
         path: PathBuf,
         #[source]
-        source: rustls::pki_types::pem::Error,
+        source: pem::Error,
     },
     #[error("{0} contains no certificates")]
     NoCertificates(PathBuf),
     #[error("loading the system trust store found no certificates")]
     NoSystemRoots,
-    #[error("building TLS configuration")]
-    Rustls(#[from] rustls::Error),
-    #[error("building the certificate verifier")]
-    Verifier(#[from] rustls::client::VerifierBuilderError),
 }
 
-/// Keys tokio-postgres would reject or misread; planisphere handles them itself.
+/// Keys planisphere handles itself, with libpq's semantics.
 const TLS_KEYS: [&str; 4] = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
 
-/// Split a libpq connection string into a tokio-postgres config and TLS settings.
-pub fn parse(conn: &str) -> Result<(tokio_postgres::Config, Settings), TlsError> {
+/// A parsed connection string, before TLS is applied (see [`configure`]).
+#[derive(Debug, Clone)]
+pub struct Parsed {
+    pub options: PgConnectOptions,
+    pub settings: Settings,
+    /// The user the connection string names; libpq falls back to the OS user without one.
+    pub user: Option<String>,
+}
+
+/// Split a libpq connection string into connection options and TLS settings.
+pub fn parse(conn: &str) -> Result<Parsed, TlsError> {
     let (rest, pairs) = extract(conn);
     let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let root_cert = get("sslrootcert").map(PathBuf::from);
@@ -100,19 +101,72 @@ pub fn parse(conn: &str) -> Result<(tokio_postgres::Config, Settings), TlsError>
     if mode == Mode::Require && root_cert.is_some() {
         mode = Mode::VerifyCa;
     }
-    let mut config = tokio_postgres::Config::from_str(&rest).map_err(TlsError::Url)?;
-    config.ssl_mode(match mode {
-        Mode::Disable => SslMode::Disable,
-        Mode::Prefer => SslMode::Prefer,
-        Mode::Require | Mode::VerifyCa | Mode::VerifyFull => SslMode::Require,
-    });
+    let (url, user) = if is_url(&rest) {
+        let user = url_user(&rest);
+        (rest, user)
+    } else {
+        dsn_url(&rest)
+    };
+    let options = PgConnectOptions::from_str(&url).map_err(TlsError::Url)?;
     let settings = Settings {
         mode,
         root_cert,
         client_cert: get("sslcert").map(PathBuf::from),
         client_key: get("sslkey").map(PathBuf::from),
     };
-    Ok((config, settings))
+    Ok(Parsed { options, settings, user })
+}
+
+fn is_url(conn: &str) -> bool {
+    conn.starts_with("postgres://") || conn.starts_with("postgresql://")
+}
+
+/// The user of a `postgres://` URL: its userinfo, else a `user=` query parameter.
+fn url_user(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    let from_userinfo = authority
+        .rsplit_once('@')
+        .map(|(userinfo, _)| userinfo.split(':').next().unwrap_or_default())
+        .filter(|user| !user.is_empty())
+        .map(percent_decode);
+    from_userinfo.or_else(|| {
+        let (_, query) = rest.split_once('?')?;
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("user="))
+            .filter(|user| !user.is_empty())
+            .map(percent_decode)
+    })
+}
+
+/// A `key=value` string as an authority-less `postgres:` URL, which sqlx parses with the
+/// same keys; and its user. Without `host`, sqlx (like libpq) uses `$PGHOST` or the socket.
+fn dsn_url(conn: &str) -> (String, Option<String>) {
+    let pairs = dsn_pairs(conn);
+    let user = pairs.iter().find(|(k, ..)| k == "user").map(|(_, v, _)| v.clone());
+    let query: Vec<String> = pairs
+        .iter()
+        .map(|(key, value, _)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect();
+    (format!("postgres:?{}", query.join("&")), user.filter(|u| !u.is_empty()))
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.extend([
+                '%',
+                char::from(HEX[usize::from(byte >> 4)]),
+                char::from(HEX[usize::from(byte & 15)]),
+            ]);
+        }
+    }
+    out
 }
 
 /// Remove [`TLS_KEYS`] from a URL query or a `key=value` string, returning both parts.
@@ -211,157 +265,77 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The rustls connector for `settings`, or `None` for `sslmode=disable`.
-pub fn connector(settings: &Settings) -> Result<Option<MakeRustlsConnect>, TlsError> {
+/// `options` with `settings` applied. Certificate and key files are read and checked now.
+pub fn configure(
+    options: PgConnectOptions,
+    settings: &Settings,
+) -> Result<PgConnectOptions, TlsError> {
     if settings.mode == Mode::Disable {
-        return Ok(None);
+        return Ok(options.ssl_mode(PgSslMode::Disable));
     }
-    let provider = Arc::new(ring::default_provider());
-    let builder = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()?;
-    let verifier: Arc<dyn ServerCertVerifier> = match settings.mode {
-        Mode::Prefer | Mode::Require => {
+    let options = options.ssl_mode(match settings.mode {
+        Mode::Disable => PgSslMode::Disable,
+        Mode::Prefer => PgSslMode::Prefer,
+        Mode::Require => PgSslMode::Require,
+        Mode::VerifyCa => PgSslMode::VerifyCa,
+        Mode::VerifyFull => PgSslMode::VerifyFull,
+    });
+    let options = match (settings.mode, &settings.root_cert) {
+        (Mode::Prefer | Mode::Require, _) => {
             tracing::warn!(
                 sslmode = ?settings.mode,
                 "PostgreSQL TLS without server verification; use sslmode=verify-full in production"
             );
-            Arc::new(AcceptAny(provider))
+            options
         }
-        Mode::VerifyCa | Mode::VerifyFull => {
-            let roots = Arc::new(roots(settings.root_cert.as_deref())?);
-            let webpki = WebPkiServerVerifier::builder_with_provider(roots, provider).build()?;
-            if settings.mode == Mode::VerifyCa { Arc::new(IgnoreHostname(webpki)) } else { webpki }
+        (_, Some(path)) => {
+            if settings.mode == Mode::VerifyCa {
+                tracing::warn!(
+                    "sslmode=verify-ca also trusts the system roots, without a host name \
+                     check; use sslmode=verify-full in production"
+                );
+            }
+            options.ssl_root_cert_from_pem(certificates(path)?)
         }
-        Mode::Disable => unreachable!("handled above"),
+        (_, None) => {
+            system_roots()?;
+            options
+        }
     };
-    let builder = builder.dangerous().with_custom_certificate_verifier(verifier);
-    let config = match (&settings.client_cert, &settings.client_key) {
+    Ok(match (&settings.client_cert, &settings.client_key) {
         (Some(cert), Some(key)) => {
-            let chain = certificates(cert)?;
-            let key = PrivateKeyDer::from_pem_file(key)
+            let key_pem = read(key)?;
+            PrivateKeyDer::from_pem_slice(&key_pem)
                 .map_err(|source| TlsError::Read { path: key.clone(), source })?;
-            builder.with_client_auth_cert(chain, key)?
+            options.ssl_client_cert_from_pem(certificates(cert)?).ssl_client_key_from_pem(key_pem)
         }
-        _ => builder.with_no_client_auth(),
-    };
-    Ok(Some(MakeRustlsConnect::new(config)))
+        _ => options,
+    })
 }
 
-fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
-    let certs = CertificateDer::pem_file_iter(path)
-        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+fn read(path: &Path) -> Result<Vec<u8>, TlsError> {
+    std::fs::read(path)
+        .map_err(|e| TlsError::Read { path: path.to_owned(), source: pem::Error::Io(e) })
+}
+
+/// The PEM file at `path`, checked to hold at least one certificate.
+fn certificates(path: &Path) -> Result<Vec<u8>, TlsError> {
+    let pem = read(path)?;
+    let count = CertificateDer::pem_slice_iter(&pem)
+        .try_fold(0_usize, |n, cert| cert.map(|_| n + 1))
         .map_err(|source| TlsError::Read { path: path.to_owned(), source })?;
-    (!certs.is_empty()).then_some(certs).ok_or_else(|| TlsError::NoCertificates(path.to_owned()))
+    (count > 0).then_some(pem).ok_or_else(|| TlsError::NoCertificates(path.to_owned()))
 }
 
-fn roots(root_cert: Option<&Path>) -> Result<RootCertStore, TlsError> {
-    let mut store = RootCertStore::empty();
-    if let Some(path) = root_cert {
-        for cert in certificates(path)? {
-            store.add(cert)?;
-        }
-        return Ok(store);
-    }
+/// Fail at startup, not on the first handshake, when the OS trust store is empty.
+fn system_roots() -> Result<(), TlsError> {
     let native = rustls_native_certs::load_native_certs();
     for error in &native.errors {
         tracing::warn!(%error, "skipping unreadable system certificate");
     }
+    let mut store = RootCertStore::empty();
     let (_added, _ignored) = store.add_parsable_certificates(native.certs);
-    (!store.is_empty()).ok_or(TlsError::NoSystemRoots)?;
-    Ok(store)
-}
-
-/// `require` / `prefer`: encrypt, but accept any server certificate (libpq semantics).
-#[derive(Debug)]
-struct AcceptAny(Arc<CryptoProvider>);
-
-impl ServerCertVerifier for AcceptAny {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-/// `verify-ca`: full chain verification, host name not checked.
-#[derive(Debug)]
-struct IgnoreHostname(Arc<WebPkiServerVerifier>);
-
-impl ServerCertVerifier for IgnoreHostname {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        match self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
-            Err(rustls::Error::InvalidCertificate(
-                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-            )) => Ok(ServerCertVerified::assertion()),
-            other => other,
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_verify_schemes()
-    }
+    (!store.is_empty()).ok_or(TlsError::NoSystemRoots)
 }
 
 #[cfg(test)]

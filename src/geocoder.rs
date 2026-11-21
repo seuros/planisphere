@@ -14,11 +14,11 @@ pub mod store;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use deadpool_postgres::{Client, Pool};
+use sqlx::PgConnection;
 use tokio::sync::mpsc;
 
 use crate::config::{FunctionsConfig, GeocoderConfig};
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 use crate::fetch::FetchError;
 
 /// Addresses per batch handed from the PBF reader to `COPY`.
@@ -31,7 +31,7 @@ pub enum GeocoderError {
     #[error(transparent)]
     Db(#[from] DbError),
     #[error("database query failed")]
-    Query(#[from] tokio_postgres::Error),
+    Query(#[from] sqlx::Error),
     #[error("PostGIS is not installed in this database (CREATE EXTENSION postgis)")]
     NoPostgis,
     #[error("another geocoder sync is running on schema {0}")]
@@ -81,17 +81,18 @@ pub async fn sync(
              address_search / address_reverse"
         );
     }
-    let mut client = pool.get().await.map_err(DbError::Acquire)?;
-    client
-        .batch_execute(
-            "SET statement_timeout = 0; SET client_min_messages = warning; \
-             SET application_name = 'planisphere-geocoder'",
-        )
-        .await?;
-    if !store::try_lock(&client, &config.schema).await? {
+    let mut conn = pool.get().await?;
+    let client: &mut PgConnection = &mut conn;
+    sqlx::raw_sql(
+        "SET statement_timeout = 0; SET client_min_messages = warning; \
+         SET application_name = 'planisphere-geocoder'",
+    )
+    .execute(&mut *client)
+    .await?;
+    if !store::try_lock(client, &config.schema).await? {
         return Err(GeocoderError::Busy(config.schema.clone()));
     }
-    let (ext, trgm_available) = store::extensions(&client).await?;
+    let (ext, trgm_available) = store::extensions(client).await?;
     let ext = ext.ok_or(GeocoderError::NoPostgis)?;
     match (&ext.trgm, trgm_available) {
         (Some(schema), _) => tracing::info!(schema, "pg_trgm installed: fuzzy street matching"),
@@ -109,10 +110,13 @@ pub async fn sync(
         .flatten()
         .map(|s| sql::quote(s))
         .collect();
-    client.execute("SELECT set_config('search_path', $1, false)", &[&path.join(", ")]).await?;
-    store::prepare(&mut client, &config.schema, &ext).await?;
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(path.join(", "))
+        .execute(&mut *client)
+        .await?;
+    store::prepare(client, &config.schema, &ext).await?;
 
-    for (country, rows) in store::prune(&mut client, &config.schema, &config.countries).await? {
+    for (country, rows) in store::prune(client, &config.schema, &config.countries).await? {
         tracing::info!(country, rows, "country removed from the config: rows deleted");
     }
     if config.countries.is_empty() {
@@ -124,7 +128,7 @@ pub async fn sync(
     let data_dir = config.data_dir();
     let mut loaded = Vec::new();
     for country in &config.countries {
-        match sync_country(&mut client, config, &index, &data_dir, country).await {
+        match sync_country(client, config, &index, &data_dir, country).await {
             Ok(done) => {
                 tracing::info!(
                     country = done.country,
@@ -157,7 +161,7 @@ pub async fn sync(
 }
 
 async fn sync_country(
-    client: &mut Client,
+    client: &mut PgConnection,
     config: &GeocoderConfig,
     index_json: &[u8],
     data_dir: &std::path::Path,
@@ -182,9 +186,9 @@ async fn sync_country(
     let reader = tokio::task::spawn_blocking(move || {
         extract::read(&path, BATCH, |batch| sender.blocking_send(batch).is_ok())
     });
-    let tx = client.transaction().await?;
-    store::stage(&tx).await?;
-    let copied = store::copy(&tx, receiver).await;
+    let mut tx = sqlx::Connection::begin(&mut *client).await?;
+    store::stage(&mut tx).await?;
+    let copied = store::copy(&mut tx, receiver).await;
     // The reader's outcome first: a truncated read must never replace a country's rows.
     let summary =
         reader.await?.map_err(|source| GeocoderError::Pbf { path: local.path.clone(), source })?;
@@ -196,7 +200,7 @@ async fn sync_country(
         md5: &local.md5,
         replication_timestamp: summary.replication_timestamp,
     };
-    let (rows, source_date) = store::replace(&tx, &config.schema, &source).await?;
+    let (rows, source_date) = store::replace(&mut tx, &config.schema, &source).await?;
     tx.commit().await?;
     debug_assert_eq!(rows, copied);
     store::analyze(client, &config.schema).await?;

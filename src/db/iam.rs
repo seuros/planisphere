@@ -1,21 +1,23 @@
 //! RDS IAM database authentication: every new connection authenticates with a short-lived
 //! token signed from the process's AWS credentials, instead of a stored password.
 //! Tokens are valid for 15 minutes; one is reused for 10.
+//!
+//! sqlx reads a pool's connect options afresh for every connection it opens, so
+//! [`IamAuth::attach`] keeps the current token in them: re-checked every minute, a pool never
+//! logs in with a token older than 11 minutes.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use deadpool_postgres::Connect;
+use sqlx::PgPool;
+use sqlx::postgres::PgConnectOptions;
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
-use tokio_postgres::config::Host;
-use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
-use tokio_postgres::{Client, Socket};
 
 use crate::aws::{self, CredentialError, CredentialsProvider};
 
 const REUSE: Duration = Duration::from_secs(600);
-const DEFAULT_PORT: u16 = 5432;
+/// How often an attached pool's password is brought up to date.
+const REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum IamError {
@@ -51,23 +53,21 @@ impl std::fmt::Debug for IamAuth {
 }
 
 impl IamAuth {
-    /// For the first TCP host and user of `pg`, in `region` (else the AWS environment's).
+    /// For the TCP host of `pg` and the `user` its connection string names, in `region`
+    /// (else the AWS environment's).
     pub fn new(
-        pg: &tokio_postgres::Config,
+        pg: &PgConnectOptions,
+        user: Option<&str>,
         region: Option<&str>,
         provider: impl FnOnce(&str) -> CredentialsProvider,
     ) -> Result<Self, IamError> {
-        let host = pg
-            .get_hosts()
-            .iter()
-            .find_map(|h| match h {
-                Host::Tcp(name) => Some(name.clone()),
-                #[cfg(unix)]
-                Host::Unix(_) => None,
-            })
-            .ok_or(IamError::NoHost)?;
-        let port = pg.get_ports().first().copied().unwrap_or(DEFAULT_PORT);
-        let user = pg.get_user().map(str::to_owned).ok_or(IamError::NoUser)?;
+        let host = pg.get_host();
+        if pg.get_socket().is_some() || host.is_empty() || host.starts_with('/') {
+            return Err(IamError::NoHost);
+        }
+        let host = host.to_owned();
+        let port = pg.get_port();
+        let user = user.map(str::to_owned).ok_or(IamError::NoUser)?;
         let region = region
             .map(str::to_owned)
             .or_else(|| std::env::var("AWS_REGION").ok())
@@ -99,52 +99,37 @@ impl IamAuth {
     }
 
     /// `pg` with this connection's token as its password. Without credentials the error is
-    /// logged and the connection is attempted without one, so it fails visibly at login
-    /// (deadpool's connect hook can only return `tokio_postgres` errors).
-    pub async fn authenticate(&self, pg: &tokio_postgres::Config) -> tokio_postgres::Config {
-        let mut pg = pg.clone();
+    /// logged and `pg` is left as it was, so new connections fail visibly at login.
+    pub async fn authenticate(&self, pg: PgConnectOptions) -> PgConnectOptions {
         match self.token().await {
-            Ok(token) => {
-                pg.password(token);
-            }
+            Ok(token) => pg.password(&token),
             Err(error) => {
-                tracing::error!(%error, host = self.host, "RDS IAM: no auth token for this connection");
+                tracing::error!(%error, host = self.host, "RDS IAM: no auth token for new connections");
+                pg
             }
         }
-        pg
     }
-}
 
-/// deadpool connect hook: a fresh token per pooled connection.
-pub struct IamConnect<T> {
-    pub tls: T,
-    pub auth: Arc<IamAuth>,
-}
-
-impl<T> Connect for IamConnect<T>
-where
-    T: MakeTlsConnect<Socket> + Clone + Sync + Send + 'static,
-    T::Stream: Sync + Send,
-    T::TlsConnect: Sync + Send,
-    <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
-{
-    fn connect(
-        &self,
-        pg: &tokio_postgres::Config,
-    ) -> rama::futures::future::BoxFuture<'_, Result<(Client, JoinHandle<()>), tokio_postgres::Error>>
-    {
-        let tls = self.tls.clone();
-        let pg = pg.clone();
-        Box::pin(async move {
-            let pg = self.auth.authenticate(&pg).await;
-            let (client, connection) = pg.connect(tls).await?;
-            let task = tokio::spawn(async move {
-                if let Err(error) = connection.await {
-                    tracing::warn!(%error, "database connection error");
+    /// Give `pool` a token now, then keep it current until the pool closes.
+    pub async fn attach(self: &Arc<Self>, pool: &PgPool) {
+        let base = (*pool.connect_options()).clone();
+        pool.set_connect_options(self.authenticate(base.clone()).await);
+        let (auth, pool) = (self.clone(), pool.clone());
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(REFRESH);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks.reset();
+            let closed = pool.close_event();
+            tokio::pin!(closed);
+            loop {
+                tokio::select! {
+                    () = &mut closed => return,
+                    _ = ticks.tick() => {
+                        pool.set_connect_options(auth.authenticate(base.clone()).await);
+                    }
                 }
-            });
-            Ok((client, task))
-        })
+            }
+        });
     }
 }
 

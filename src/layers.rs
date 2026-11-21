@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use deadpool_postgres::Pool;
 use serde::{Deserialize, Serialize};
 
-use crate::db::DbError;
+use sqlx::Row;
+
+use crate::db::{DbError, Pool};
 
 /// Deepest `WebMercatorQuad` tile matrix defined by OGC 17-083r4.
 pub const MAX_ZOOM: u8 = 24;
@@ -132,15 +133,25 @@ WHERE n.nspname = ANY($1) \
 ORDER BY n.nspname, p.proname";
 
 pub async fn discover(pool: &Pool, schemas: &[String]) -> Result<Vec<Layer>, DbError> {
-    let client = pool.get().await.map_err(DbError::Acquire)?;
-    let rows = client.query(CATALOG_SQL, &[&schemas]).await.map_err(DbError::Query)?;
-    let candidates = rows.into_iter().map(|row| Candidate {
-        schema: row.get(0),
-        function: row.get(1),
-        arg_types: row.get(2),
-        comment: row.get(3),
-        security_definer: row.get(4),
-    });
+    let mut conn = pool.get().await?;
+    let rows = sqlx::query(CATALOG_SQL)
+        .bind(schemas)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(DbError::Query)?;
+    let candidates = rows
+        .iter()
+        .map(|row| {
+            Ok(Candidate {
+                schema: row.try_get(0)?,
+                function: row.try_get(1)?,
+                arg_types: row.try_get(2)?,
+                comment: row.try_get(3)?,
+                security_definer: row.try_get(4)?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(DbError::Query)?;
     Ok(resolve(candidates))
 }
 

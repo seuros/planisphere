@@ -1,13 +1,13 @@
 use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use breaker_machines::{AsyncCircuitBreaker, Policy, PredicateClassifier, Recovery, Threshold};
 use chrono_machines::{Exponential, Retry};
-use deadpool_postgres::{
-    Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
-};
-use tokio_postgres::NoTls;
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool, Postgres, Row};
 
 use crate::config::{ConfigError, DatabaseConfig};
 
@@ -16,8 +16,13 @@ pub mod tls;
 
 const MIN_SERVER_VERSION_NUM: i32 = 180_000;
 const MIN_POSTGIS: (u32, u32) = (3, 6);
+/// Longest wait for a pooled connection, opening one included.
 const POOL_WAIT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A pooled connection idle this long is pinged before reuse. sqlx has no background reader
+/// to notice a server-closed connection, so one dropped while idle (failover, proxy or admin
+/// termination) would otherwise fail the next request. Busy connections skip the round trip.
+const STALE_AFTER: Duration = Duration::from_secs(1);
 /// Startup probe backoff: 250ms doubling to 5s, full jitter.
 const PROBE_BACKOFF: Exponential =
     match Exponential::new(Duration::from_millis(250), 2.0, Duration::from_secs(5), 1.0) {
@@ -29,14 +34,12 @@ const PROBE_BACKOFF: Exponential =
 pub enum DbError {
     #[error("database TLS settings")]
     Tls(#[from] tls::TlsError),
-    #[error("building connection pool")]
-    Pool(#[source] deadpool_postgres::BuildError),
     #[error("acquiring a database connection")]
-    Acquire(#[source] deadpool_postgres::PoolError),
+    Acquire(#[source] AcquireError),
     #[error("PostGIS is not installed in this database (CREATE EXTENSION postgis)")]
     NoPostgis,
     #[error("database query failed")]
-    Query(#[source] tokio_postgres::Error),
+    Query(#[source] sqlx::Error),
     #[error("PostgreSQL 18+ required, server reports {0}")]
     PostgresTooOld(i32),
     #[error("PostGIS 3.6+ required, database has {0}")]
@@ -49,22 +52,140 @@ pub enum DbError {
     Injected,
 }
 
-/// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS and
-/// authentication as the pool.
-#[derive(Clone)]
-pub struct Listener {
-    pub config: tokio_postgres::Config,
-    pub tls: Option<tokio_postgres_rustls::MakeRustlsConnect>,
-    pub iam: Option<Arc<iam::IamAuth>>,
+/// Why no pooled connection could be had.
+#[derive(Debug, thiserror::Error)]
+pub enum AcquireError {
+    /// Every connection stayed in use for the whole wait: load, not ill health.
+    #[error("all {0} pooled connections stayed busy")]
+    Saturated(u32),
+    /// Opening a connection failed or timed out.
+    #[error(transparent)]
+    Connect(sqlx::Error),
 }
 
-pub fn listener(
+impl DbError {
+    /// The server's SQLSTATE, when the error came from the server.
+    pub fn sqlstate(&self) -> Option<String> {
+        match self {
+            Self::Query(e) | Self::Acquire(AcquireError::Connect(e)) => e
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .map(std::borrow::Cow::into_owned),
+            _ => None,
+        }
+    }
+}
+
+/// The application's connection pool: sqlx's, plus a count of requests waiting on it.
+#[derive(Clone, Debug)]
+pub struct Pool {
+    inner: PgPool,
+    waiting: Arc<AtomicUsize>,
+}
+
+/// Connection counts for status and metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolState {
+    pub max_size: usize,
+    pub size: usize,
+    pub available: usize,
+    pub waiting: usize,
+}
+
+impl Pool {
+    /// Connections live until they break: sqlx checks each one as it comes back, and
+    /// [`STALE_AFTER`] covers those closed while idle.
+    fn lazy(size: u32, options: PgConnectOptions) -> Self {
+        let inner = PgPoolOptions::new()
+            .max_connections(size)
+            .min_connections(0)
+            .acquire_timeout(POOL_WAIT)
+            .max_lifetime(None)
+            .idle_timeout(None)
+            .test_before_acquire(false)
+            .before_acquire(|conn, meta| {
+                Box::pin(async move {
+                    if meta.idle_for >= STALE_AFTER {
+                        sqlx::Connection::ping(conn).await?;
+                    }
+                    Ok(true)
+                })
+            })
+            .connect_lazy_with(options);
+        Self { inner, waiting: Arc::default() }
+    }
+
+    /// A connection, waiting at most [`POOL_WAIT`].
+    pub async fn get(&self) -> Result<PoolConnection<Postgres>, DbError> {
+        let _waiting = Waiting::new(&self.waiting);
+        self.inner.acquire().await.map_err(|error| DbError::Acquire(self.classify(error)))
+    }
+
+    /// sqlx reports a timeout the same way whether every connection was busy or a new one
+    /// could not be opened. A full pool with nothing idle means busy.
+    fn classify(&self, error: sqlx::Error) -> AcquireError {
+        let max = self.inner.options().get_max_connections();
+        match error {
+            sqlx::Error::PoolTimedOut if self.inner.size() >= max && self.inner.num_idle() == 0 => {
+                AcquireError::Saturated(max)
+            }
+            other => AcquireError::Connect(other),
+        }
+    }
+
+    pub fn status(&self) -> PoolState {
+        PoolState {
+            max_size: self.inner.options().get_max_connections() as usize,
+            size: self.inner.size() as usize,
+            available: self.inner.num_idle(),
+            waiting: self.waiting.load(Ordering::Relaxed),
+        }
+    }
+
+    pub const fn pg(&self) -> &PgPool {
+        &self.inner
+    }
+}
+
+/// Counts one waiter while alive.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The dedicated `LISTEN` connection: no statement timeout, its own name, same TLS and
+/// authentication as the pool. sqlx's listener draws it from a pool of one.
+#[derive(Clone, Debug)]
+pub struct Listener {
+    pub pool: PgPool,
+}
+
+pub async fn listener(
     config: &DatabaseConfig,
     iam: Option<Arc<iam::IamAuth>>,
 ) -> Result<Listener, DbError> {
-    let (mut pg, settings) = tls::parse(&config.url)?;
-    pg.application_name("planisphere-listener").connect_timeout(CONNECT_TIMEOUT);
-    Ok(Listener { config: pg, tls: tls::connector(&settings)?, iam })
+    let options = connect_options(config, iam.is_some())?.application_name("planisphere-listener");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(CONNECT_TIMEOUT)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .test_before_acquire(false)
+        .connect_lazy_with(options);
+    if let Some(auth) = iam {
+        auth.attach(&pool).await;
+    }
+    Ok(Listener { pool })
 }
 
 /// IAM token signing for `config`, when `iam_auth` is on.
@@ -72,38 +193,49 @@ pub fn iam(config: &DatabaseConfig) -> Result<Option<Arc<iam::IamAuth>>, DbError
     if !config.iam_auth {
         return Ok(None);
     }
-    let (pg, _) = tls::parse(&config.url)?;
+    let parsed = tls::parse(&config.url)?;
     let auth = iam::IamAuth::new(
-        &pg,
+        &parsed.options,
+        parsed.user.as_deref(),
         config.region.as_deref(),
         crate::aws::CredentialsProvider::from_env,
     )?;
     Ok(Some(Arc::new(auth)))
 }
 
-pub fn pool(config: &DatabaseConfig, iam: Option<Arc<iam::IamAuth>>) -> Result<Pool, DbError> {
-    let (mut pg, settings) = tls::parse(&config.url)?;
-    pg.application_name("planisphere");
-    if config.statement_timeout_ms > 0 {
-        pg.options(format!("-c statement_timeout={}", config.statement_timeout_ms));
+/// `config.url` with TLS applied. A token over plaintext is never sent: config validation
+/// requires TLS with IAM, and this refuses it again.
+fn connect_options(config: &DatabaseConfig, iam: bool) -> Result<PgConnectOptions, DbError> {
+    let parsed = tls::parse(&config.url)?;
+    if iam && !parsed.settings.encrypts() {
+        return Err(DbError::Iam(iam::IamError::NeedsTls));
     }
-    let recycling = ManagerConfig { recycling_method: RecyclingMethod::Fast };
-    let manager = match (tls::connector(&settings)?, iam) {
-        (Some(tls), Some(auth)) => {
-            Manager::from_connect(pg, iam::IamConnect { tls, auth }, recycling)
-        }
-        // Config validation requires TLS with IAM; a token over plaintext is never sent.
-        (None, Some(_)) => return Err(DbError::Iam(iam::IamError::NeedsTls)),
-        (Some(rustls), None) => Manager::from_config(pg, rustls, recycling),
-        (None, None) => Manager::from_config(pg, NoTls, recycling),
-    };
-    Pool::builder(manager)
-        .max_size(config.pool_size)
-        .runtime(Runtime::Tokio1)
-        .wait_timeout(Some(POOL_WAIT))
-        .create_timeout(Some(CONNECT_TIMEOUT))
-        .build()
-        .map_err(DbError::Pool)
+    // Slow tiles are logged by planisphere, with their coordinates; not twice.
+    let options = parsed.options.log_slow_statements(log::LevelFilter::Off, Duration::ZERO);
+    Ok(tls::configure(options, &parsed.settings)?)
+}
+
+/// The application pool: `pool_size` connections named `planisphere`, each with the
+/// configured `statement_timeout`. Connections open on first use.
+pub async fn pool(
+    config: &DatabaseConfig,
+    iam: Option<Arc<iam::IamAuth>>,
+) -> Result<Pool, DbError> {
+    let pool = lazy_pool(config, iam.is_some())?;
+    if let Some(auth) = iam {
+        auth.attach(pool.pg()).await;
+    }
+    Ok(pool)
+}
+
+/// [`pool`] without IAM; nothing connects until a connection is requested.
+pub fn lazy_pool(config: &DatabaseConfig, iam: bool) -> Result<Pool, DbError> {
+    let mut options = connect_options(config, iam)?.application_name("planisphere");
+    if config.statement_timeout_ms > 0 {
+        options = options.options([("statement_timeout", config.statement_timeout_ms)]);
+    }
+    let size = u32::try_from(config.pool_size).unwrap_or(u32::MAX);
+    Ok(Pool::lazy(size, options))
 }
 
 /// Most tile queries allowed at once: `database.breaker.max_concurrency`, else 4 per
@@ -149,8 +281,10 @@ fn breaker_policy(config: &DatabaseConfig) -> Option<Policy> {
 /// Pool wait and statement timeouts count, and so does everything that trips the breaker.
 pub fn overloaded(error: &DbError) -> bool {
     match error {
-        DbError::Acquire(PoolError::Timeout(_)) => true,
-        DbError::Query(e) if e.code().is_some_and(|c| c.code() == "57014") => true,
+        DbError::Acquire(
+            AcquireError::Saturated(_) | AcquireError::Connect(sqlx::Error::PoolTimedOut),
+        ) => true,
+        DbError::Query(_) if error.sqlstate().as_deref() == Some("57014") => true,
         other => trips_breaker(other),
     }
 }
@@ -158,18 +292,16 @@ pub fn overloaded(error: &DbError) -> bool {
 /// Does this error say the database (not the query) is unhealthy?
 pub fn trips_breaker(error: &DbError) -> bool {
     match error {
-        DbError::Acquire(PoolError::Backend(e)) | DbError::Query(e) => {
-            e.code().is_none_or(|code| sqlstate_trips(code.code()))
+        DbError::Acquire(AcquireError::Connect(_)) | DbError::Query(_) => {
+            error.sqlstate().is_none_or(|code| sqlstate_trips(&code))
         }
         // Pool saturation is load, not ill health: the bulkhead handles it.
-        DbError::Acquire(PoolError::Timeout(TimeoutType::Wait))
+        DbError::Acquire(AcquireError::Saturated(_))
         | DbError::Tls(_)
-        | DbError::Pool(_)
         | DbError::NoPostgis
         | DbError::PostgresTooOld(_)
         | DbError::PostgisTooOld(_)
         | DbError::Iam(_) => false,
-        DbError::Acquire(_) => true,
         #[cfg(feature = "chaos")]
         DbError::Injected => true,
     }
@@ -225,30 +357,29 @@ SELECT current_user::text, r.rolsuper, r.rolbypassrls, \
 FROM pg_roles r WHERE r.rolname = current_user";
 
 pub async fn privileges(pool: &Pool) -> Result<Privileges, DbError> {
-    let client = pool.get().await.map_err(DbError::Acquire)?;
-    let row = client.query_one(PRIVILEGES_SQL, &[]).await.map_err(DbError::Query)?;
+    let mut conn = pool.get().await?;
+    let row = sqlx::query(PRIVILEGES_SQL).fetch_one(&mut *conn).await.map_err(DbError::Query)?;
     Ok(Privileges {
-        role: row.get(0),
-        superuser: row.get(1),
-        bypass_rls: row.get(2),
-        owned_unforced: row.get(3),
+        role: row.try_get(0).map_err(DbError::Query)?,
+        superuser: row.try_get(1).map_err(DbError::Query)?,
+        bypass_rls: row.try_get(2).map_err(DbError::Query)?,
+        owned_unforced: row.try_get(3).map_err(DbError::Query)?,
     })
 }
 
 /// Return the `PostGIS` version. Planisphere refuses to run without PostgreSQL 18 and `PostGIS` 3.6.
 pub async fn probe(pool: &Pool) -> Result<String, DbError> {
-    let client = pool.get().await.map_err(DbError::Acquire)?;
-    let row = client
-        .query_one(
-            "SELECT current_setting('server_version_num')::int, \
-             (SELECT extversion FROM pg_extension WHERE extname = 'postgis')",
-            &[],
-        )
-        .await
-        .map_err(DbError::Query)?;
+    let mut conn = pool.get().await?;
+    let row = sqlx::query(
+        "SELECT current_setting('server_version_num')::int, \
+         (SELECT extversion FROM pg_extension WHERE extname = 'postgis')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(DbError::Query)?;
 
-    let postgis: Option<String> = row.get(1);
-    check_versions(row.get(0), postgis.as_deref())
+    let postgis: Option<String> = row.try_get(1).map_err(DbError::Query)?;
+    check_versions(row.try_get(0).map_err(DbError::Query)?, postgis.as_deref())
 }
 
 fn check_versions(server_version_num: i32, postgis: Option<&str>) -> Result<String, DbError> {

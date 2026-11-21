@@ -174,20 +174,17 @@ impl Tools {
     ) -> Result<LayerDescription, ToolError> {
         let catalog = self.app.catalog.snapshot();
         let layer = Self::layer(&catalog, &params.0.layer)?;
-        let client = self
-            .app
-            .pool
-            .get()
+        let mut conn = self.app.pool.get().await.map_err(|e| tool_error(&AppError::Db(e)))?;
+        let source = sqlx::query("SELECT pg_get_functiondef(to_regprocedure($1))")
+            .bind(regprocedure(layer))
+            .fetch_one(&mut *conn)
             .await
-            .map_err(|e| tool_error(&AppError::Db(DbError::Acquire(e))))?;
-        let row = client
-            .query_one("SELECT pg_get_functiondef(to_regprocedure($1))", &[&regprocedure(layer)])
-            .await
+            .and_then(|row| sqlx::Row::try_get(&row, 0))
             .map_err(|e| tool_error(&AppError::Db(DbError::Query(e))))?;
         let description = LayerDescription {
             info: info(layer),
             vector_layers: layer.meta.vector_layers.clone(),
-            source: row.get(0),
+            source,
         };
         Ok(description)
     }

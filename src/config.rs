@@ -418,10 +418,10 @@ impl Config {
         (self.database.connect_attempts > 0)
             .ok_or(ConfigError::Invalid("database.connect_attempts must be > 0"))?;
         if self.database.iam_auth {
-            let (_, tls) = crate::db::tls::parse(&self.database.url).map_err(|_| {
+            let parsed = crate::db::tls::parse(&self.database.url).map_err(|_| {
                 ConfigError::Invalid("database.url is not a valid connection string")
             })?;
-            tls.encrypts().ok_or(ConfigError::Invalid(
+            parsed.settings.encrypts().ok_or(ConfigError::Invalid(
                 "database.iam_auth needs TLS: set sslmode=require, verify-ca or verify-full",
             ))?;
         }

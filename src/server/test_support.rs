@@ -15,7 +15,7 @@ pub fn catalog(layers: Vec<Layer>) -> Catalog {
     }
 }
 
-/// `App` with a lazy pool: deadpool never connects until a client is requested.
+/// `App` with a lazy pool: nothing connects until a connection is requested.
 pub fn app(layers: Vec<Layer>) -> App {
     app_with(catalog(layers))
 }
@@ -31,7 +31,7 @@ pub fn app_with(catalog: Catalog) -> App {
         region: None,
     };
     App {
-        pool: crate::db::pool(&database, None).expect("lazy pool builds offline"),
+        pool: crate::db::lazy_pool(&database, false).expect("lazy pool builds offline"),
         catalog: Live::new(
             catalog,
             Source {

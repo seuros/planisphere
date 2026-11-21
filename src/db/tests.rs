@@ -43,8 +43,46 @@ fn classifies_sqlstates() {
 
 #[test]
 fn classifies_pool_errors() {
-    assert!(!trips_breaker(&DbError::Acquire(PoolError::Timeout(TimeoutType::Wait))));
-    assert!(trips_breaker(&DbError::Acquire(PoolError::Timeout(TimeoutType::Create))));
-    assert!(trips_breaker(&DbError::Acquire(PoolError::Closed)));
+    let saturated = DbError::Acquire(AcquireError::Saturated(4));
+    assert!(!trips_breaker(&saturated) && overloaded(&saturated));
+    let unreachable = DbError::Acquire(AcquireError::Connect(sqlx::Error::PoolTimedOut));
+    assert!(trips_breaker(&unreachable) && overloaded(&unreachable));
+    assert!(trips_breaker(&DbError::Acquire(AcquireError::Connect(sqlx::Error::PoolClosed))));
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert!(trips_breaker(&DbError::Acquire(AcquireError::Connect(refused.into()))));
     assert!(!trips_breaker(&DbError::NoPostgis));
+}
+
+#[test]
+fn an_empty_lazy_pool_times_out_as_unreachable_not_saturated() {
+    let pool = Pool::lazy(
+        2,
+        tls::parse("postgres://u@127.0.0.1:1/db?sslmode=disable").expect("url").options,
+    );
+    let error = pool.classify(sqlx::Error::PoolTimedOut);
+    assert!(matches!(error, AcquireError::Connect(sqlx::Error::PoolTimedOut)), "{error:?}");
+    assert_eq!(pool.status(), PoolState { max_size: 2, size: 0, available: 0, waiting: 0 });
+}
+
+#[test]
+fn pools_carry_name_and_statement_timeout() {
+    let config = DatabaseConfig {
+        url: "postgres://u@db.example/gis?sslmode=disable&application_name=ignored".to_owned(),
+        pool_size: 3,
+        statement_timeout_ms: 1500,
+        connect_attempts: 1,
+        breaker: crate::config::BreakerConfig::default(),
+        iam_auth: false,
+        region: None,
+    };
+    let pool = lazy_pool(&config, false).expect("lazy pool");
+    let options = pool.pg().connect_options();
+    assert_eq!(options.get_application_name(), Some("planisphere"));
+    assert_eq!(options.get_options(), Some("-c statement_timeout=1500"));
+    assert_eq!(pool.status().max_size, 3);
+    let none = DatabaseConfig { statement_timeout_ms: 0, ..config };
+    assert_eq!(
+        lazy_pool(&none, false).expect("lazy pool").pg().connect_options().get_options(),
+        None
+    );
 }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use breaker_machines::{AsyncCircuitBreaker, CircuitError, Refusal};
-use deadpool_postgres::Pool;
 use rama::Layer as _;
 use rama::bytes::Bytes;
 use rama::futures::async_stream::stream_fn;
@@ -30,12 +29,16 @@ use rama::utils::str::NonEmptyStr;
 use rama_http_backend::server::HttpServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::encode::IsNull;
+use sqlx::error::BoxDynError;
+use sqlx::postgres::types::Oid;
+use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo};
+use sqlx::{Postgres, Row};
 use tokio::sync::watch;
-use tokio_postgres::types::{Json as PgJson, ToSql, Type};
 
 use crate::auth::Claims;
 use crate::config::{McpConfig, WmsConfig};
-use crate::db::DbError;
+use crate::db::{DbError, Pool};
 use crate::layers::{Layer, MAX_ZOOM, Signature};
 use crate::ogc;
 use crate::ratelimit::RateLimitLayer;
@@ -144,7 +147,8 @@ impl App {
             crate::chaos::Outcome::Fail => return Err(DbError::Injected),
             crate::chaos::Outcome::Garble => return Ok(Bytes::from_static(crate::chaos::GARBLED)),
         }
-        fetch_tile(&self.pool, layer, z, x, y, query, claims).await
+        // Boxed: sqlx's futures are large, and every tile caller would carry this one inline.
+        Box::pin(fetch_tile(&self.pool, layer, z, x, y, query, claims)).await
     }
 
     /// Count a tile request refused before it reached [`render_tile`].
@@ -556,31 +560,54 @@ pub async fn fetch_tile(
     query: &BTreeMap<String, String>,
     claims: Option<&Claims>,
 ) -> Result<Bytes, DbError> {
-    let mut client = pool.get().await.map_err(DbError::Acquire)?;
+    let mut conn = pool.get().await?;
     // x, y < 2^30 so they fit in int4; validated by `check_tile`.
     let (z, x, y) = (i32::from(z), x.cast_signed(), y.cast_signed());
-    let query = PgJson(query);
     // Unnamed statements: every call gets a custom plan, so z0 and z18 never share one.
-    let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
-        vec![(&z, Type::INT4), (&x, Type::INT4), (&y, Type::INT4)];
+    // The SQL was built at discovery from quoted catalog identifiers.
+    let sql = sqlx::AssertSqlSafe(layer.sql.as_str());
+    let mut statement = sqlx::query(sql).persistent(false).bind(z).bind(x).bind(y);
     if layer.signature != Signature::Xyz {
-        params.push((&query, Type::JSON));
+        statement = statement.bind(JsonParam(query));
     }
     let row = match claims {
-        None => client.query_typed(&layer.sql, &params).await.map_err(DbError::Query)?,
+        None => statement.fetch_optional(&mut *conn).await.map_err(DbError::Query)?,
         Some(claims) => {
             // Transaction-local: the claims vanish at COMMIT, before the connection is reused.
-            let tx = client.transaction().await.map_err(DbError::Query)?;
-            tx.execute("SELECT set_config('request.jwt.claims', $1, true)", &[&&*claims.json])
+            let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(DbError::Query)?;
+            sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
+                .bind(&*claims.json)
+                .execute(&mut *tx)
                 .await
                 .map_err(DbError::Query)?;
-            let row = tx.query_typed(&layer.sql, &params).await.map_err(DbError::Query)?;
+            let row = statement.fetch_optional(&mut *tx).await.map_err(DbError::Query)?;
             tx.commit().await.map_err(DbError::Query)?;
             row
         }
     };
-    let bytes: Option<Vec<u8>> = row.first().and_then(|r| r.get(0));
+    let bytes: Option<Vec<u8>> =
+        row.map(|r| r.try_get(0)).transpose().map_err(DbError::Query)?.flatten();
     Ok(bytes.map(Bytes::from).unwrap_or_default())
+}
+
+/// A parameter sent as `json` (sqlx's `Json` is always `jsonb`): the tile query object.
+struct JsonParam<'a, T>(&'a T);
+
+/// `json`'s type OID.
+const JSON_OID: Oid = Oid(114);
+
+impl<T> sqlx::Type<Postgres> for JsonParam<'_, T> {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_oid(JSON_OID)
+    }
+}
+
+impl<T: serde::Serialize> sqlx::Encode<'_, Postgres> for JsonParam<'_, T> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        // `json`'s binary format is its text.
+        serde_json::to_writer(&mut **buf, self.0)?;
+        Ok(IsNull::No)
+    }
 }
 
 pub fn base_url(app: &App, host: Option<&TypedHeader<Host>>) -> String {

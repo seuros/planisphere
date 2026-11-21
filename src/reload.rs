@@ -7,11 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono_machines::{Exponential, Retry};
-use rama::futures::{StreamExt, stream};
 use rama::graceful::ShutdownGuard;
+use sqlx::postgres::PgListener;
 use tokio::sync::mpsc;
-use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
-use tokio_postgres::{AsyncMessage, NoTls, Socket};
 
 use crate::db::Listener;
 use crate::events::{self, Published};
@@ -101,63 +99,49 @@ async fn listen(app: Arc<App>, config: Listener, guard: ShutdownGuard) {
     }
 }
 
+/// Why a listener session ended.
+#[derive(Debug, thiserror::Error)]
+enum SessionError {
+    #[error("listener connection failed")]
+    Db(#[from] sqlx::Error),
+    #[error("listener connection lost")]
+    Lost,
+}
+
 /// One connected session; returns when the connection ends.
 async fn listen_once(
     app: &Arc<App>,
     listener: &Listener,
     resumed: bool,
-) -> Result<(), tokio_postgres::Error> {
-    let config = match &listener.iam {
-        Some(auth) => auth.authenticate(&listener.config).await,
-        None => listener.config.clone(),
-    };
-    match &listener.tls {
-        Some(rustls) => listen_session(app, &config, rustls.clone(), resumed).await,
-        None => listen_session(app, &config, NoTls, resumed).await,
-    }
-}
-
-/// One connected session; generic because plain and TLS connections are different types.
-async fn listen_session<T>(
-    app: &Arc<App>,
-    config: &tokio_postgres::Config,
-    tls: T,
-    resumed: bool,
-) -> Result<(), tokio_postgres::Error>
-where
-    T: MakeTlsConnect<Socket> + Send,
-    T::Stream: Send + 'static,
-    T::TlsConnect: Send,
-    <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
-{
-    let (client, mut connection) = config.connect(tls).await?;
+) -> Result<(), SessionError> {
+    // A fresh connection per session: sqlx would otherwise reconnect behind our back, and the
+    // status flag and catch-up reload would miss it.
+    let mut connection = PgListener::connect_with(&listener.pool).await?;
+    connection.eager_reconnect(false);
+    connection.listen_all([CHANNEL, events::CHANNEL]).await?;
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let hub_app = app.clone();
     let pump = tokio::spawn(async move {
-        let mut messages = stream::poll_fn(move |cx| connection.poll_message(cx));
-        while let Some(message) = messages.next().await {
-            match message {
+        loop {
+            match connection.try_recv().await? {
                 // Data changes fan out at once; they were already deduplicated per transaction.
-                Ok(AsyncMessage::Notification(n)) if n.channel() == events::CHANNEL => {
+                Some(n) if n.channel() == events::CHANNEL => {
                     if let Some(change) = events::parse(n.payload()) {
                         // Invalidate before telling clients, so their refetch misses.
                         hub_app.cache.invalidate(&change.layer, change.tenant.as_deref());
                         hub_app.events.publish(Published::Change(change));
                     }
                 }
-                Ok(AsyncMessage::Notification(n)) => {
+                Some(n) => {
                     // A send error means the session loop is gone; stop pumping.
                     if tx.send(n.payload().to_owned()).is_err() {
-                        break;
+                        return Ok(());
                     }
                 }
-                Ok(_) => {}
-                Err(error) => return Err(error),
+                None => return Err(SessionError::Lost),
             }
         }
-        Ok(())
     });
-    client.batch_execute(&format!("LISTEN {CHANNEL}; LISTEN {}", events::CHANNEL)).await?;
     tracing::info!(channels = ?[CHANNEL, events::CHANNEL], "listening for catalog and data changes");
     app.stats.listener_connected.store(true, std::sync::atomic::Ordering::Relaxed);
     if resumed {
@@ -181,6 +165,5 @@ where
         reasons.dedup();
         reload(app, &format!("NOTIFY {}", reasons.join(", "))).await;
     }
-    drop(client);
     pump.await.unwrap_or(Ok(()))
 }
