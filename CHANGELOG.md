@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.4](https://github.com/seuros/planisphere/compare/planisphere-v0.1.3...planisphere-v0.1.4) (2026-11-21)
+
+
+### Features
+
+* **fetch:** stream large downloads and follow redirects ([db1d5b3](https://github.com/seuros/planisphere/commit/db1d5b37ef6cd67c53bcd993372de5993e6cb039))
+* **geocoder:** add the [geocoder] config section ([94b11ae](https://github.com/seuros/planisphere/commit/94b11ae215ac7eaead60e99cb93935a06bca9cd6))
+* **geocoder:** sync OpenStreetMap address nodes and serve address lookups ([7e2180b](https://github.com/seuros/planisphere/commit/7e2180b3bdbabd331ce87babd88745945f048790))
+
+
+### Bug Fixes
+
+* **deps:** breaker-machines 0.27 ([ecbb1a6](https://github.com/seuros/planisphere/commit/ecbb1a6f29c2a47f581ac6b3efe4dca048c3ae64))
+* **deps:** chrono-machines 0.13 ([d8781d1](https://github.com/seuros/planisphere/commit/d8781d1421d6854b76b4fb00c22552fe61d00d64))
+* **deps:** mcp-host 0.28.1 ([ad9b2d4](https://github.com/seuros/planisphere/commit/ad9b2d4a5915724ec853ab88e47b310ef736fe8a))
+* **deps:** probabilistic-machines 0.6 ([fc8fb4d](https://github.com/seuros/planisphere/commit/fc8fb4d3d2e5503c434648277883c38ecf56cdc4))
+* **deps:** rogue-machines 0.5 ([c7da53a](https://github.com/seuros/planisphere/commit/c7da53a61b97589cf5e25fd24bfaecbcd11f3362))
+* **deps:** shed-machines 0.5 ([433477c](https://github.com/seuros/planisphere/commit/433477c70276aafd5632a620bdf16b441d5ebb8a))
+* **deps:** throttle-machines 0.6 ([84a558a](https://github.com/seuros/planisphere/commit/84a558a8343a13e4ae33678ea23255aac455ec2f))
+
 ## [0.1.3](https://github.com/seuros/planisphere/compare/planisphere-v0.1.2...planisphere-v0.1.3) (2026-11-08)
 
 
