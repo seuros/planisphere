@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/seuros/planisphere/compare/planisphere-v0.1.4...planisphere-v0.1.5) (2026-11-21)
+
+
+### Features
+
+* **geocoder:** $PLANISPHERE_GEOCODER_COUNTRIES overrides geocoder.countries ([4d1464a](https://github.com/seuros/planisphere/commit/4d1464a1f84d7d8eebff44444c1b962536828788))
+
 ## [0.1.4](https://github.com/seuros/planisphere/compare/planisphere-v0.1.3...planisphere-v0.1.4) (2026-11-21)
 
 
