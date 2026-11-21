@@ -38,6 +38,137 @@ pub struct Config {
     pub functions: FunctionsConfig,
     /// Street-level geocoding from OpenStreetMap extracts (`planisphere geocoder sync`).
     pub geocoder: Option<GeocoderConfig>,
+    /// `planisphere worker`: recurring jobs scheduled and run through stampeded.
+    #[serde(default)]
+    pub worker: WorkerConfig,
+}
+
+/// `planisphere worker`: its stampeded database, queue and schedules.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WorkerConfig {
+    /// The stampeded database. `$PLANISPHERE_WORKER_DATABASE_URL` wins. Unset: the jobs
+    /// live in `database.url`.
+    pub database_url: Option<String>,
+    /// The queue this worker claims from and schedules into.
+    pub queue: String,
+    /// The schedule owner: a sync makes this owner's schedules exactly the declared ones
+    /// and leaves every other owner's alone.
+    pub owner: String,
+    /// Install or upgrade stampeded's schema on start (safe to repeat). Turn off when
+    /// another runtime owns the schema of a shared database.
+    pub migrate: bool,
+    /// Run stampeded's maintenance in-process: the scheduler that turns due schedules
+    /// into jobs, the reaper, expiry and pruning. Turn off when a stampeded daemon
+    /// already serves this database.
+    pub maintenance: bool,
+    pub pool_size: u32,
+    /// How long a running job may finish after SIGTERM/SIGINT before it is stopped and
+    /// handed back to the queue.
+    pub shutdown_grace_secs: u64,
+    pub geocoder_sync: JobSchedule,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            database_url: None,
+            queue: "planisphere".to_owned(),
+            owner: "planisphere".to_owned(),
+            migrate: true,
+            maintenance: true,
+            pool_size: 4,
+            shutdown_grace_secs: 20,
+            geocoder_sync: JobSchedule::default(),
+        }
+    }
+}
+
+impl WorkerConfig {
+    /// `database_url`, else the tile database's URL. The jobs database is reached with the
+    /// URL alone, so an IAM-authenticated tile database cannot stand in for it.
+    pub fn jobs_database_url<'a>(
+        &'a self,
+        database: &'a DatabaseConfig,
+    ) -> Result<&'a str, ConfigError> {
+        match &self.database_url {
+            Some(url) => Ok(url),
+            None if database.iam_auth => Err(ConfigError::Invalid(
+                "worker.database_url (or $PLANISPHERE_WORKER_DATABASE_URL) is required with \
+                 database.iam_auth",
+            )),
+            None => Ok(&database.url),
+        }
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(url) = &self.database_url {
+            (!url.trim().is_empty()).ok_or(ConfigError::Invalid("worker.database_url is empty"))?;
+        }
+        (!self.queue.trim().is_empty()).ok_or(ConfigError::Invalid("worker.queue is empty"))?;
+        (!self.owner.trim().is_empty()).ok_or(ConfigError::Invalid("worker.owner is empty"))?;
+        (self.pool_size > 0).ok_or(ConfigError::Invalid("worker.pool_size must be > 0"))?;
+        self.geocoder_sync.validate()
+    }
+}
+
+/// One recurring job: when it runs and how long it may take.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct JobSchedule {
+    /// Five-field cron expression.
+    pub cron: String,
+    /// IANA zone the cron fields are read in.
+    pub timezone: String,
+    /// The worker stops a run after this long and retries it later.
+    pub job_timeout_secs: u64,
+    /// The database gives up on a run it has not heard from for this long, so another
+    /// worker may claim it. Must exceed `job_timeout_secs`.
+    pub expire_seconds: u32,
+    /// Attempts per occurrence, the first included.
+    pub max_attempts: u16,
+    /// Worker deaths tolerated per occurrence.
+    pub max_interruptions: u16,
+}
+
+impl Default for JobSchedule {
+    /// Daily, sized for a large country: a France extract is about 4.5 GB to download,
+    /// read and load.
+    fn default() -> Self {
+        Self {
+            cron: "20 4 * * *".to_owned(),
+            timezone: "UTC".to_owned(),
+            job_timeout_secs: 6 * 3600,
+            expire_seconds: 8 * 3600,
+            max_attempts: 3,
+            max_interruptions: 1,
+        }
+    }
+}
+
+impl JobSchedule {
+    fn validate(&self) -> Result<(), ConfigError> {
+        stampeded::Cron::parse(&self.cron).map_err(|_| {
+            ConfigError::Invalid("worker.geocoder_sync.cron is not a five-field cron expression")
+        })?;
+        (!self.timezone.trim().is_empty())
+            .ok_or(ConfigError::Invalid("worker.geocoder_sync.timezone is empty"))?;
+        (self.job_timeout_secs > 0)
+            .ok_or(ConfigError::Invalid("worker.geocoder_sync.job_timeout_secs must be > 0"))?;
+        // stampeded: a job still running past its expiry can be claimed a second time.
+        (i32::try_from(self.expire_seconds).is_ok()
+            && u64::from(self.expire_seconds) > self.job_timeout_secs)
+            .ok_or(ConfigError::Invalid(
+                "worker.geocoder_sync.expire_seconds must exceed job_timeout_secs",
+            ))?;
+        (i16::try_from(self.max_attempts).is_ok_and(|n| n >= 1)).ok_or(ConfigError::Invalid(
+            "worker.geocoder_sync.max_attempts must be between 1 and 32767",
+        ))?;
+        i16::try_from(self.max_interruptions).is_ok().ok_or(ConfigError::Invalid(
+            "worker.geocoder_sync.max_interruptions must be at most 32767",
+        ))?;
+        Ok(())
+    }
 }
 
 /// Countries whose OpenStreetMap addresses `planisphere geocoder sync` loads.
@@ -347,6 +478,9 @@ pub const PUBLIC_URL_ENV: &str = "PLANISPHERE_PUBLIC_URL";
 /// Overrides `geocoder.countries` (comma-separated codes), so deployments sharing a
 /// config file can load different countries.
 pub const GEOCODER_COUNTRIES_ENV: &str = "PLANISPHERE_GEOCODER_COUNTRIES";
+/// Overrides `worker.database_url`, so the jobs database's credentials need not live in
+/// the config file either.
+pub const WORKER_DATABASE_URL_ENV: &str = "PLANISPHERE_WORKER_DATABASE_URL";
 
 /// Values the environment overrides, applied before validation.
 #[derive(Debug, Default)]
@@ -354,12 +488,13 @@ struct Overrides {
     database_url: Option<String>,
     public_url: Option<String>,
     geocoder_countries: Option<String>,
+    worker_database_url: Option<String>,
 }
 
 impl Config {
-    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL`, `$PLANISPHERE_PUBLIC_URL` and
-    /// `$PLANISPHERE_GEOCODER_COUNTRIES`, and resolve relative paths against the config
-    /// file's directory.
+    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL`, `$PLANISPHERE_PUBLIC_URL`,
+    /// `$PLANISPHERE_GEOCODER_COUNTRIES` and `$PLANISPHERE_WORKER_DATABASE_URL`, and
+    /// resolve relative paths against the config file's directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
@@ -368,6 +503,7 @@ impl Config {
             database_url: env(DATABASE_URL_ENV),
             public_url: env(PUBLIC_URL_ENV),
             geocoder_countries: env(GEOCODER_COUNTRIES_ENV),
+            worker_database_url: env(WORKER_DATABASE_URL_ENV),
         };
         Self::build(&raw, overrides, path.parent())
     }
@@ -392,6 +528,9 @@ impl Config {
                 .filter(|code| !code.is_empty())
                 .map(str::to_owned)
                 .collect();
+        }
+        if let Some(url) = overrides.worker_database_url {
+            config.worker.database_url = Some(url);
         }
         if let Some(base) = base {
             let resolve = |path: &mut PathBuf| {
@@ -476,6 +615,7 @@ impl Config {
             (url.starts_with("http://") || url.starts_with("https://"))
                 .ok_or(ConfigError::Invalid("public_url must start with http:// or https://"))?;
         }
+        self.worker.validate()?;
         Ok(())
     }
 }

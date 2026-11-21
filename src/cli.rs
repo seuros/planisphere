@@ -23,6 +23,8 @@ pub enum Command {
     Check,
     Token(Token),
     Geocoder(Geocoder),
+    /// Schedule and run recurring jobs (the geocoder sync) through stampeded
+    Worker,
 }
 
 /// Street-level geocoding from OpenStreetMap addresses

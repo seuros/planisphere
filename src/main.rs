@@ -29,6 +29,7 @@ mod stats;
 mod status;
 mod style;
 mod wms;
+mod worker;
 
 use std::sync::Arc;
 
@@ -60,6 +61,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Geocoder(geocoder) => match geocoder.command {
             GeocoderCommand::Sync => return geocoder_sync(&cli.config).await,
         },
+        Command::Worker => {
+            let config = Config::load(&cli.config)
+                .with_context(|| format!("loading config {}", cli.config.display()))?;
+            return worker::run(&config).await;
+        }
     };
     let config = Config::load(&cli.config)
         .with_context(|| format!("loading config {}", cli.config.display()))?;
@@ -138,7 +144,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     server::serve(app, config.listen, rate_limit, mcp, listener).await
 }
 
-/// `planisphere geocoder sync`: a one-shot job, meant for a scheduler.
+/// `planisphere geocoder sync`: a one-shot run, by hand or from an external scheduler.
 async fn geocoder_sync(path: &std::path::Path) -> anyhow::Result<()> {
     let config =
         Config::load(path).with_context(|| format!("loading config {}", path.display()))?;

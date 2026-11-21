@@ -69,8 +69,8 @@ leeway_secs = 30
 [functions]
 schemas = ["api"]
 
-# Street-level geocoding from OpenStreetMap addresses. `planisphere geocoder sync` (a
-# one-shot job, run it from a scheduler) downloads each country's Geofabrik extract,
+# Street-level geocoding from OpenStreetMap addresses. `planisphere geocoder sync` (one-shot;
+# `planisphere worker` schedules it, see [worker]) downloads each country's Geofabrik extract,
 # keeps the address nodes and replaces that country's rows; countries removed from the
 # list lose their rows. It installs address_search / address_reverse in `schema`: add
 # the schema to [functions] schemas to serve them. pg_trgm, when installed, enables fuzzy
@@ -82,3 +82,25 @@ schemas = ["api"]
 # index_url = "https://download.geofabrik.de/index-v1-nogeom.json"
 # [geocoder.extracts]                 # only for codes matching several extracts
 # PF = "polynesie-francaise"
+
+# `planisphere worker`: schedules the geocoder sync and runs it, through stampeded (a job
+# queue on Postgres 18+). It declares its schedules as `owner` (only the geocoder sync,
+# and only when [geocoder] has countries) and leaves other owners' schedules alone.
+# [worker]
+# database_url = "postgres://planisphere@localhost/stampeded"   # unset = database.url;
+#                                    # $PLANISPHERE_WORKER_DATABASE_URL overrides
+# queue = "planisphere"
+# owner = "planisphere"
+# migrate = true            # install/upgrade stampeded's schema on start (idempotent);
+#                           # false when another program owns it in a shared database
+# maintenance = true        # run stampeded's scheduler, reaper, expiry and pruning here;
+#                           # false when a stampeded daemon already serves this database
+# pool_size = 4
+# shutdown_grace_secs = 20  # a running sync may finish this long after SIGTERM, then requeued
+# [worker.geocoder_sync]
+# cron = "20 4 * * *"
+# timezone = "UTC"
+# job_timeout_secs = 21600  # 6 h: sized for a France-sized (~4.5 GB) extract
+# expire_seconds = 28800    # 8 h; must exceed job_timeout_secs
+# max_attempts = 3
+# max_interruptions = 1     # worker deaths tolerated per run

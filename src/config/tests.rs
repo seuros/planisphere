@@ -199,3 +199,91 @@ fn geocoder_rejects_invalid_values() {
     let unknown = format!("{VALID}\n[geocoder]\ncountry = [\"LU\"]\n");
     assert_matches!(Config::parse(&unknown), Err(ConfigError::Parse(_)));
 }
+
+#[test]
+fn worker_is_optional_and_has_defaults() {
+    let config = Config::parse(VALID).expect("valid");
+    let worker = &config.worker;
+    assert_eq!(worker.database_url, None);
+    assert_eq!((worker.queue.as_str(), worker.owner.as_str()), ("planisphere", "planisphere"));
+    assert!(worker.migrate && worker.maintenance);
+    assert_eq!((worker.pool_size, worker.shutdown_grace_secs), (4, 20));
+    let sync = &worker.geocoder_sync;
+    assert_eq!((sync.cron.as_str(), sync.timezone.as_str()), ("20 4 * * *", "UTC"));
+    assert!(u64::from(sync.expire_seconds) > sync.job_timeout_secs, "stampeded's rule");
+    assert_eq!((sync.job_timeout_secs, sync.expire_seconds), (21_600, 28_800));
+    assert_eq!((sync.max_attempts, sync.max_interruptions), (3, 1));
+    assert_eq!(worker.jobs_database_url(&config.database).ok(), Some("postgres://localhost/gis"));
+}
+
+#[test]
+fn worker_section_parses() {
+    let raw = format!(
+        "{VALID}\n[worker]\ndatabase_url = \"postgres://jobs/stampeded\"\nqueue = \"maps\"\n\
+         owner = \"tiles-eu\"\nmigrate = false\nmaintenance = false\npool_size = 2\n\
+         shutdown_grace_secs = 0\n[worker.geocoder_sync]\ncron = \"0 2 * * 0\"\n\
+         timezone = \"Europe/Paris\"\njob_timeout_secs = 60\nexpire_seconds = 61\n\
+         max_attempts = 1\nmax_interruptions = 0\n"
+    );
+    let config = Config::parse(&raw).expect("valid");
+    let worker = &config.worker;
+    assert_eq!(worker.jobs_database_url(&config.database).ok(), Some("postgres://jobs/stampeded"));
+    assert_eq!((worker.queue.as_str(), worker.owner.as_str()), ("maps", "tiles-eu"));
+    assert!(!worker.migrate && !worker.maintenance);
+    assert_eq!(worker.geocoder_sync.cron, "0 2 * * 0");
+    assert_eq!(worker.geocoder_sync.max_interruptions, 0);
+}
+
+#[test]
+fn env_worker_database_url_overrides_the_file() {
+    let env =
+        |url: &str| Overrides { worker_database_url: Some(url.into()), ..Overrides::default() };
+    let config = Config::build(VALID, env("postgres://from-env/jobs"), None).expect("valid");
+    assert_eq!(config.worker.database_url.as_deref(), Some("postgres://from-env/jobs"));
+
+    let raw =
+        format!("{VALID}\n[worker]\ndatabase_url = \"postgres://file/jobs\"\nqueue = \"q\"\n");
+    let config = Config::build(&raw, env("postgres://from-env/jobs"), None).expect("valid");
+    assert_eq!(config.worker.database_url.as_deref(), Some("postgres://from-env/jobs"));
+    assert_eq!(config.worker.queue, "q", "the rest of the section is kept");
+    let file = Config::build(&raw, Overrides::default(), None).expect("valid");
+    assert_eq!(file.worker.database_url.as_deref(), Some("postgres://file/jobs"));
+}
+
+#[test]
+fn worker_needs_its_own_url_beside_iam_auth() {
+    let iam = "listen = \"127.0.0.1:1\"\n[database]\n\
+               url = \"postgres://reader@db.example/gis?sslmode=verify-full\"\niam_auth = true\n";
+    let config = Config::parse(iam).expect("serve does not need a worker url");
+    assert_matches!(
+        config.worker.jobs_database_url(&config.database),
+        Err(ConfigError::Invalid(_))
+    );
+    let config = Config::parse(&format!("{iam}[worker]\ndatabase_url = \"postgres://jobs/s\"\n"))
+        .expect("valid");
+    assert_eq!(config.worker.jobs_database_url(&config.database).ok(), Some("postgres://jobs/s"));
+}
+
+#[test]
+fn worker_rejects_invalid_values() {
+    for section in [
+        "database_url = \" \"",
+        "queue = \"\"",
+        "owner = \" \"",
+        "pool_size = 0",
+        "[worker.geocoder_sync]\ncron = \"every day\"",
+        "[worker.geocoder_sync]\ncron = \"0 3 * *\"",
+        "[worker.geocoder_sync]\ntimezone = \"\"",
+        "[worker.geocoder_sync]\njob_timeout_secs = 0",
+        "[worker.geocoder_sync]\njob_timeout_secs = 3600\nexpire_seconds = 3600",
+        "[worker.geocoder_sync]\nexpire_seconds = 3000000000",
+        "[worker.geocoder_sync]\nmax_attempts = 0",
+        "[worker.geocoder_sync]\nmax_attempts = 40000",
+        "[worker.geocoder_sync]\nmax_interruptions = 40000",
+    ] {
+        let raw = format!("{VALID}\n[worker]\n{section}\n");
+        assert_matches!(Config::parse(&raw), Err(ConfigError::Invalid(_)), "{section}");
+    }
+    let unknown = format!("{VALID}\n[worker]\nqueues = [\"a\"]\n");
+    assert_matches!(Config::parse(&unknown), Err(ConfigError::Parse(_)));
+}

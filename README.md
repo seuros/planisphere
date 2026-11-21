@@ -129,7 +129,8 @@ countries = ["LU"]
 ```
 
 ```sh
-planisphere geocoder sync   # one-shot: run it from cron, a systemd timer or a CronJob
+planisphere worker          # schedules the sync and runs it, daily by default
+planisphere geocoder sync   # or one-shot, by hand or from an external scheduler
 ```
 
 For each country the sync resolves the whole-country extract in
@@ -166,8 +167,43 @@ The functions run with the caller's privileges: if `serve` connects as a differe
 than the sync, grant it `USAGE` on the schema and `SELECT` on its tables.
 
 Not yet: addresses on building outlines (ways and relations), which most countries map
-more than address nodes; scheduled refresh inside planisphere; geocoder state on
-`/status`.
+more than address nodes; geocoder state on `/status`.
+
+### Worker
+
+`planisphere worker` keeps the addresses fresh on its own, through
+[stampeded](https://crates.io/crates/stampeded), a job queue on Postgres 18:
+
+```toml
+[worker]
+database_url = "postgres://planisphere@jobs.internal/stampeded"   # unset: database.url
+
+[worker.geocoder_sync]
+cron = "20 4 * * *"   # UTC unless timezone says otherwise
+```
+
+On start it installs stampeded's schema, or upgrades it (safe on every start;
+`migrate = false` when another program owns the schema of a shared database). It then
+declares its schedules as `worker.owner`: the geocoder sync when `[geocoder]` has
+countries, nothing otherwise, which removes a schedule it declared before. Schedules of
+other owners in the same database are never changed, and a key another owner holds is an
+error. Then it claims jobs from `worker.queue` one at a time and runs the sync in-process.
+
+- The process also runs stampeded's maintenance (`maintenance = true`): the scheduler that
+  turns a due schedule into a job, the reaper that reclaims jobs of a dead worker, expiry
+  and pruning. Turn it off when a stampeded daemon already serves the database; it is safe
+  either way.
+- A run is stopped after `job_timeout_secs` (6 h) and retried with backoff, up to
+  `max_attempts` (3). `expire_seconds` (8 h) lets another worker claim a run nobody has
+  heard from, so it must exceed the timeout. The defaults fit a France-sized extract
+  (about 4.5 GB).
+- A sync already running on the schema (a manual `geocoder sync`) holds its lock; the job
+  then waits 15 minutes and tries again. Two syncs never run at once.
+- On SIGTERM or SIGINT a running sync gets `shutdown_grace_secs` (20) to finish. After
+  that it is stopped (the country being loaded rolls back, finished countries stay) and the
+  job goes back to the queue with its attempt refunded.
+- Each cron occurrence runs once. To run the sync now, insert a job:
+  `INSERT INTO stampeded_jobs (queue, task) VALUES ('planisphere', 'planisphere.geocoder.sync')`.
 
 ## Authentication and tenant isolation
 
@@ -416,6 +452,11 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | `geocoder.data_dir` | `~/.cache/planisphere/geocoder` | extract downloads, relative to the config file |
 | `geocoder.index_url` | Geofabrik `index-v1-nogeom.json` | extract index |
 | `geocoder.extracts` | (none) | `CODE = "region-id"` for codes matching several extracts |
+| `worker.database_url` | `database.url` | stampeded database; overridden by `$PLANISPHERE_WORKER_DATABASE_URL`; required with `database.iam_auth`; see [Worker](#worker) |
+| `worker.queue`, `owner` | `planisphere`, `planisphere` | queue claimed from; schedule owner |
+| `worker.migrate`, `maintenance` | true, true | install stampeded's schema; run its scheduler, reaper, expiry and pruning |
+| `worker.geocoder_sync.cron`, `timezone` | `20 4 * * *`, `UTC` | |
+| `worker.geocoder_sync.job_timeout_secs`, `expire_seconds` | 21600, 28800 | expiry must exceed the timeout |
 
 `RUST_LOG` controls logging (default `info`).
 

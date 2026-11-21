@@ -53,6 +53,9 @@ serde_json = "1.0.154"
 shed-machines = ">=0.5"
 # PostgreSQL: rustls on ring with the OS trust store, as for every other TLS client here.
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "json"] }
+# The job queue behind `planisphere worker`: the library only. Postgres TLS comes from
+# the sqlx features above, so stampeded's own TLS backends stay off.
+stampeded = { version = "0.12", default-features = false }
 thiserror = "2.0.21"
 throttle-machines = { version = ">=0.6", features = ["std"] }
 tiny-skia = "0.12.0"
