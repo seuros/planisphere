@@ -131,3 +131,50 @@ fn iam_auth_needs_tls() {
     assert!(config.database.iam_auth);
     assert_eq!(config.database.region.as_deref(), Some("eu-west-1"));
 }
+
+#[test]
+fn geocoder_is_optional_and_has_defaults() {
+    assert!(Config::parse(VALID).expect("valid").geocoder.is_none());
+    let config =
+        Config::parse(&format!("{VALID}\n[geocoder]\ncountries = [\"lu\", \"LU\", \" be \"]\n"))
+            .expect("valid");
+    let geocoder = config.geocoder.expect("section");
+    assert_eq!(geocoder.countries, ["LU", "BE"], "upper-cased, trimmed, de-duplicated in order");
+    assert_eq!(geocoder.schema, "planisphere_geocoder");
+    assert_eq!(geocoder.index_url, "https://download.geofabrik.de/index-v1-nogeom.json");
+    assert!(geocoder.data_dir.is_none());
+    assert!(geocoder.data_dir().ends_with("planisphere/geocoder"));
+}
+
+#[test]
+fn geocoder_data_dir_resolves_beside_config() {
+    let raw = format!(
+        "{VALID}\n[geocoder]\ncountries = [\"PF\"]\nschema = \"geo\"\ndata_dir = \"osm\"\n\
+         [geocoder.extracts]\npf = \"polynesie-francaise\"\n"
+    );
+    let base = std::path::Path::new("/var/lib/planisphere");
+    let geocoder =
+        Config::build(&raw, Overrides::default(), Some(base)).expect("valid").geocoder.unwrap();
+    assert_eq!(geocoder.data_dir(), std::path::Path::new("/var/lib/planisphere/osm"));
+    assert_eq!(geocoder.schema, "geo");
+    assert_eq!(geocoder.extracts.get("PF").map(String::as_str), Some("polynesie-francaise"));
+}
+
+#[test]
+fn geocoder_rejects_invalid_values() {
+    for section in [
+        "countries = [\"LUX\"]",
+        "countries = [\"L1\"]",
+        "countries = [\"\"]",
+        "countries = [\"LU\"]\nschema = \"Geo\"",
+        "countries = [\"LU\"]\nschema = \"geo; drop table x\"",
+        "countries = [\"LU\"]\nschema = \"\"",
+        "countries = [\"LU\"]\nindex_url = \"ftp://mirror.example/index.json\"",
+        "countries = [\"LU\"]\n[geocoder.extracts]\nBE = \"belgium\"",
+    ] {
+        let raw = format!("{VALID}\n[geocoder]\n{section}\n");
+        assert_matches!(Config::parse(&raw), Err(ConfigError::Invalid(_)), "{section}");
+    }
+    let unknown = format!("{VALID}\n[geocoder]\ncountry = [\"LU\"]\n");
+    assert_matches!(Config::parse(&unknown), Err(ConfigError::Parse(_)));
+}

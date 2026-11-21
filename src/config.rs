@@ -36,6 +36,93 @@ pub struct Config {
     pub auth: AuthConfig,
     #[serde(default)]
     pub functions: FunctionsConfig,
+    /// Street-level geocoding from OpenStreetMap extracts (`planisphere geocoder sync`).
+    pub geocoder: Option<GeocoderConfig>,
+}
+
+/// Countries whose OpenStreetMap addresses `planisphere geocoder sync` loads.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeocoderConfig {
+    /// ISO 3166-1 alpha-2 codes, normalized to upper case. Countries dropped from this
+    /// list lose their rows on the next sync.
+    pub countries: Vec<String>,
+    /// Schema holding the address table and the lookup functions.
+    pub schema: String,
+    /// Where extracts are downloaded, relative to the config file. Unset: the user's
+    /// cache directory.
+    pub data_dir: Option<PathBuf>,
+    /// Geofabrik's extract index (the JSON without geometries).
+    pub index_url: String,
+    /// Geofabrik region id per country, for codes the index maps to several extracts.
+    pub extracts: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for GeocoderConfig {
+    fn default() -> Self {
+        Self {
+            countries: Vec::new(),
+            schema: "planisphere_geocoder".to_owned(),
+            data_dir: None,
+            index_url: "https://download.geofabrik.de/index-v1-nogeom.json".to_owned(),
+            extracts: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl GeocoderConfig {
+    /// `data_dir`, else `$XDG_CACHE_HOME`, `~/.cache` or the temp dir, plus
+    /// `planisphere/geocoder`.
+    pub fn data_dir(&self) -> PathBuf {
+        if let Some(dir) = &self.data_dir {
+            return dir.clone();
+        }
+        let env = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        env("XDG_CACHE_HOME")
+            .or_else(|| env("HOME").map(|home| home.join(".cache")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("planisphere")
+            .join("geocoder")
+    }
+
+    /// Upper-case and de-duplicate the country codes, then check every value.
+    fn normalize(&mut self) -> Result<(), ConfigError> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.countries = self
+            .countries
+            .iter()
+            .map(|code| code.trim().to_ascii_uppercase())
+            .filter(|code| seen.insert(code.clone()))
+            .collect();
+        self.countries.iter().all(|code| is_alpha2(code)).ok_or(ConfigError::Invalid(
+            "geocoder.countries: each entry must be an ISO 3166-1 alpha-2 code such as \"LU\"",
+        ))?;
+        self.extracts = std::mem::take(&mut self.extracts)
+            .into_iter()
+            .map(|(code, region)| (code.trim().to_ascii_uppercase(), region))
+            .collect();
+        self.extracts.keys().all(|code| self.countries.contains(code)).ok_or(
+            ConfigError::Invalid("geocoder.extracts: every key must be listed in countries"),
+        )?;
+        is_identifier(&self.schema).ok_or(ConfigError::Invalid(
+            "geocoder.schema must be a lower-case SQL identifier (a-z, 0-9, _)",
+        ))?;
+        (self.index_url.starts_with("https://") || self.index_url.starts_with("http://"))
+            .ok_or(ConfigError::Invalid("geocoder.index_url must be an https:// URL"))?;
+        Ok(())
+    }
+}
+
+fn is_alpha2(code: &str) -> bool {
+    code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// A plain lower-case identifier: safe to splice into SQL once double-quoted.
+fn is_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && name.len() <= 63
 }
 
 /// Query functions `fn(params jsonb) RETURNS jsonb` at `/functions/{name}`.
@@ -303,7 +390,13 @@ impl Config {
                     .iter_mut()
                     .flat_map(|i| i.public_key.iter_mut().chain(i.jwks_file.iter_mut())),
             );
-            paths.for_each(resolve);
+            paths.for_each(&resolve);
+            if let Some(dir) = config.geocoder.as_mut().and_then(|g| g.data_dir.as_mut()) {
+                resolve(dir);
+            }
+        }
+        if let Some(geocoder) = &mut config.geocoder {
+            geocoder.normalize()?;
         }
         config.validate()?;
         Ok(config)
