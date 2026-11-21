@@ -14,6 +14,7 @@ mod extensions;
 mod fetch;
 mod fonts;
 mod functions;
+mod geocoder;
 mod hot;
 mod layers;
 mod markup;
@@ -33,7 +34,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, GeocoderCommand};
 use crate::config::Config;
 
 #[tokio::main]
@@ -56,6 +57,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Check => false,
         Command::Serve => true,
+        Command::Geocoder(geocoder) => match geocoder.command {
+            GeocoderCommand::Sync => return geocoder_sync(&cli.config).await,
+        },
     };
     let config = Config::load(&cli.config)
         .with_context(|| format!("loading config {}", cli.config.display()))?;
@@ -132,6 +136,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let mcp = config.mcp.enabled.then_some(&config.mcp);
     let listener = db::listener(&config.database, iam)?;
     server::serve(app, config.listen, rate_limit, mcp, listener).await
+}
+
+/// `planisphere geocoder sync`: a one-shot job, meant for a scheduler.
+async fn geocoder_sync(path: &std::path::Path) -> anyhow::Result<()> {
+    let config =
+        Config::load(path).with_context(|| format!("loading config {}", path.display()))?;
+    let geocoder =
+        config.geocoder.as_ref().context("no [geocoder] section in the config: nothing to sync")?;
+    let iam = db::iam(&config.database)?;
+    let pool = db::pool(&config.database, iam)?;
+    db::probe(&pool).await?;
+    let loaded = geocoder::sync(geocoder, &config.functions, &pool).await?;
+    let rows: u64 = loaded.iter().map(|l| l.rows).sum();
+    tracing::info!(countries = loaded.len(), rows, "geocoder sync done");
+    Ok(())
 }
 
 fn print_check(

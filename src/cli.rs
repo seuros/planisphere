@@ -22,6 +22,20 @@ pub enum Command {
     /// Validate config and verify the database has `PostGIS`
     Check,
     Token(Token),
+    Geocoder(Geocoder),
+}
+
+/// Street-level geocoding from OpenStreetMap addresses
+#[derive(usage_rs::Args, Debug)]
+pub struct Geocoder {
+    #[usage(subcommand)]
+    pub command: GeocoderCommand,
+}
+
+#[derive(usage_rs::Subcommands, Debug)]
+pub enum GeocoderCommand {
+    /// Download the configured countries' extracts and reload their addresses
+    Sync,
 }
 
 #[cfg(test)]

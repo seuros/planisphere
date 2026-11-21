@@ -1,0 +1,183 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "europe",
+    "name": "Europe",
+    "parent": null,
+    "urls": {
+     "pbf": "https://download.geofabrik.de/europe/europe-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/europe/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "france",
+    "name": "France",
+    "iso3166-1:alpha2": "FR",
+    "parent": "europe",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/europe/france/france-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/europe/france/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "georgia",
+    "name": "Georgia",
+    "iso3166-1:alpha2": "GE",
+    "parent": "europe",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/europe/georgia/georgia-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/europe/georgia/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "guyane",
+    "name": "Guyane",
+    "iso3166-1:alpha2": "GF",
+    "iso3166-2": "FR-GF",
+    "parent": "france",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/europe/france/guyane/guyane-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/europe/france/guyane/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "ile-de-clipperton",
+    "name": "\u00cele de Clipperton",
+    "iso3166-1:alpha2": "PF",
+    "parent": "australia-oceania",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/australia-oceania/ile-de-clipperton/ile-de-clipperton-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/australia-oceania/ile-de-clipperton/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "luxembourg",
+    "name": "Luxembourg",
+    "iso3166-1:alpha2": "LU",
+    "parent": "europe",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/europe/luxembourg/luxembourg-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/europe/luxembourg/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "polynesie-francaise",
+    "name": "Polyn\u00e9sie fran\u00e7aise (French Polynesia)",
+    "iso3166-1:alpha2": "PF",
+    "parent": "australia-oceania",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/australia-oceania/polynesie-francaise/polynesie-francaise-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/australia-oceania/polynesie-francaise/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "senegal-and-gambia",
+    "name": "Senegal and Gambia",
+    "iso3166-1:alpha2": "SN,GM",
+    "parent": "africa",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/africa/senegal-and-gambia/senegal-and-gambia-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/africa/senegal-and-gambia/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "us/georgia",
+    "name": "Georgia",
+    "iso3166-2": "US-GA",
+    "parent": "us",
+    "urls": {
+     "pbf": "https://download.geofabrik.de/north-america/us/georgia/georgia-latest.osm.pbf",
+     "updates": "https://download.geofabrik.de/north-america/us/georgia/updates"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "array-land",
+    "name": "Array Land",
+    "iso3166-1:alpha2": [
+     "XA"
+    ],
+    "parent": "europe",
+    "urls": {
+     "pbf": "https://download.example/array-land-latest.osm.pbf"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "parentland",
+    "name": "Parentland",
+    "iso3166-1:alpha2": "XP",
+    "parent": "europe",
+    "urls": {
+     "pbf": "https://download.example/parentland-latest.osm.pbf"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "parentland/north",
+    "name": "North Parentland",
+    "iso3166-1:alpha2": "XP",
+    "parent": "parentland",
+    "urls": {
+     "pbf": "https://download.example/parentland/north-latest.osm.pbf"
+    }
+   },
+   "geometry": null
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "id": "nopbf",
+    "name": "No PBF",
+    "iso3166-1:alpha2": "XN",
+    "parent": "europe",
+    "urls": {}
+   },
+   "geometry": null
+  }
+ ]
+}

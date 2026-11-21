@@ -30,8 +30,11 @@ geo-types = "0.7"
 jpeg-encoder = "0.7.1"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 mcp-host = { version = ">=0.28.1", features = ["http", "macros"] }
+md-5 = "0.11.0"
 moka = { version = "0.12.16", features = ["future"] }
 mvt-reader = "2.5.0"
+# Pure-Rust OSM PBF reader (protobuf + miniz_oxide) for geocoder extracts.
+osmpbf = "0.3.8"
 png = "0.18.1"
 probabilistic-machines = ">=0.6"
 rand = "0.10"
