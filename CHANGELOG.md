@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8](https://github.com/seuros/planisphere/compare/planisphere-v0.1.7...planisphere-v0.1.8) (2026-11-21)
+
+
+### Features
+
+* **worker:** host-vitals admission on the geocoder data_dir and a pre-download space check ([a3bd7c0](https://github.com/seuros/planisphere/commit/a3bd7c02897e44dc4c80795ca511f9fa175c8275))
+
 ## [0.1.7](https://github.com/seuros/planisphere/compare/planisphere-v0.1.6...planisphere-v0.1.7) (2026-11-21)
 
 
