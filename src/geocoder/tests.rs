@@ -216,11 +216,18 @@ async fn installing_the_functions_tells_serve_to_reload() {
     let mut listener = PgListener::connect(&url).await.expect("listener");
     listener.listen(crate::reload::CHANNEL).await.expect("listen");
     let f = Fixture::new().await;
-    let note = tokio::time::timeout(Duration::from_secs(10), listener.recv())
-        .await
-        .expect("a notification within 10 s")
-        .expect("notification");
-    assert_eq!(note.channel(), crate::reload::CHANNEL);
-    assert_eq!(note.payload(), store::RELOAD_REASON);
+    // A database with the DDL event trigger (sql/planisphere-reload.sql) also notifies on
+    // the fixture's own CREATE SCHEMA; wait for the sync's reason among them.
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let note = listener.recv().await.expect("notification");
+            if note.payload() == store::RELOAD_REASON {
+                break note;
+            }
+        }
+    })
+    .await
+    .expect("the sync's reload notification within 10 s");
+    assert_eq!(found.channel(), crate::reload::CHANNEL);
     f.drop_schema().await;
 }
