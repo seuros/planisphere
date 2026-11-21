@@ -81,8 +81,21 @@ pub async fn sync(
              address_search / address_reverse"
         );
     }
-    let mut conn = pool.get().await?;
-    let client: &mut PgConnection = &mut conn;
+    // Detached, so it never goes back to the pool: the advisory lock is per session, and a
+    // sync cut short (timeout, shutdown) must not leave a pooled connection holding it or
+    // mid-transaction. Closing the connection, or dropping it, releases both.
+    let mut conn = pool.get().await?.detach();
+    let result = sync_locked(&mut conn, config).await;
+    if let Err(error) = sqlx::Connection::close(conn).await {
+        tracing::debug!(error = crate::errors::chain(&error), "closing the geocoder connection");
+    }
+    result
+}
+
+async fn sync_locked(
+    client: &mut PgConnection,
+    config: &GeocoderConfig,
+) -> Result<Vec<Loaded>, GeocoderError> {
     sqlx::raw_sql(
         "SET statement_timeout = 0; SET client_min_messages = warning; \
          SET application_name = 'planisphere-geocoder'",
