@@ -1,5 +1,5 @@
-//! Small HTTP(S) client for JWKS documents and AWS credential endpoints, on rama's own
-//! client pieces.
+//! Small HTTP(S) client for JWKS documents, AWS credential endpoints and geocoder
+//! downloads, on rama's own client pieces.
 //!
 //! rama's ready-made client needs its `dns` feature, which builds rama-dns (bindgen,
 //! libclang). Its transport only needs candidate addresses, so the system resolver
@@ -14,12 +14,13 @@ use rama::extensions::{Extensions, ExtensionsRef as _};
 use rama::futures::StreamExt as _;
 use rama::futures::stream::{self, BoxStream};
 use rama::http::body::util::BodyExt as _;
-use rama::http::{Body, Method, Request, StatusCode, header};
+use rama::http::{Body, Method, Request, Response, StatusCode, header};
 use rama::net::client::{AddressCandidates, ConnectorTargetStream, EstablishedClientConnection};
 use rama::rt::Executor;
 use rama::tcp::client::service::TcpConnector;
 use rama::tls::rustls::client::TlsConnector;
 use rama_http_backend::client::{HttpConnectRequestAdapter, HttpConnector};
+use tokio::io::AsyncWriteExt as _;
 
 /// A JWKS is a few kilobytes; anything near this is not one.
 const MAX_BYTES: usize = 1 << 20;
@@ -40,6 +41,16 @@ pub enum FetchError {
     Status { url: String, status: StatusCode },
     #[error("{url}: no answer within {secs}s")]
     Timeout { url: String, secs: u64 },
+    #[error("{url}: more than {MAX_REDIRECTS} redirects")]
+    Redirects { url: String },
+    #[error("{url}: redirect without a usable Location")]
+    BadRedirect { url: String },
+    #[error("writing {path}")]
+    Io {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// `GET url` for a JWKS document, returning the body of a 200 response.
@@ -61,6 +72,28 @@ pub async fn request(
 }
 
 async fn fetch(method: Method, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, FetchError> {
+    let response = send(method, url, headers).await?;
+    if response.status() != StatusCode::OK {
+        return Err(FetchError::Status { url: url.to_owned(), status: response.status() });
+    }
+    collect(url, response.into_body(), MAX_BYTES).await
+}
+
+async fn collect(url: &str, body: Body, limit: usize) -> Result<Vec<u8>, FetchError> {
+    let body = Body::with_limit(body, limit)
+        .collect()
+        .await
+        .map_err(|e| FetchError::Request { url: url.to_owned(), source: e.into() })?
+        .to_bytes();
+    Ok(body.to_vec())
+}
+
+/// One request, one response: no redirects, any status.
+async fn send(
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<Response<Body>, FetchError> {
     let fail = |source: BoxError| FetchError::Request { url: url.to_owned(), source };
     let mut builder = Request::builder().method(method).uri(url);
     for (name, value) in headers {
@@ -84,16 +117,87 @@ async fn fetch(method: Method, url: &str, headers: &[(&str, &str)]) -> Result<Ve
     ));
     let EstablishedClientConnection { input, conn } =
         connector.serve(request).await.map_err(|e| fail(e.into()))?;
-    let response = conn.serve(input).await.map_err(fail)?;
-    if response.status() != StatusCode::OK {
-        return Err(FetchError::Status { url: url.to_owned(), status: response.status() });
+    conn.serve(input).await.map_err(fail)
+}
+
+/// Redirects followed by [`get_limited`] and [`download`].
+const MAX_REDIRECTS: usize = 5;
+
+/// `GET url`, following redirects (each hop passes the same scheme check), to a 200.
+async fn follow(url: &str, headers: &[(&str, &str)]) -> Result<Response<Body>, FetchError> {
+    let mut url = url.to_owned();
+    for _ in 0..=MAX_REDIRECTS {
+        let response = send(Method::GET, &url, headers).await?;
+        let status = response.status();
+        if status == StatusCode::OK {
+            return Ok(response);
+        }
+        if !status.is_redirection() {
+            return Err(FetchError::Status { url, status });
+        }
+        let location = response.headers().get(header::LOCATION).and_then(|v| v.to_str().ok());
+        url = location
+            .and_then(|location| redirect_target(&url, location))
+            .ok_or_else(|| FetchError::BadRedirect { url: url.clone() })?;
     }
-    let body = Body::with_limit(response.into_body(), MAX_BYTES)
-        .collect()
+    Err(FetchError::Redirects { url })
+}
+
+/// An absolute `Location`, or a path on the same origin. Never from https to plain http:
+/// a remote server must not be able to point the client at loopback or metadata endpoints.
+fn redirect_target(from: &str, location: &str) -> Option<String> {
+    if location.starts_with("https://") {
+        return Some(location.to_owned());
+    }
+    if location.starts_with("http://") {
+        return (!from.starts_with("https://")).then(|| location.to_owned());
+    }
+    let path = location.strip_prefix('/')?;
+    let scheme_end = from.find("://")? + 3;
+    let origin_end = from[scheme_end..].find('/').map_or(from.len(), |i| scheme_end + i);
+    Some(format!("{}/{path}", &from[..origin_end]))
+}
+
+/// `GET url` following redirects, returning a 200 body of at most `limit` bytes.
+pub async fn get_limited(
+    url: &str,
+    headers: &[(&str, &str)],
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, FetchError> {
+    let fetch = async { collect(url, follow(url, headers).await?.into_body(), limit).await };
+    tokio::time::timeout(timeout, fetch)
         .await
-        .map_err(|e| fail(e.into()))?
-        .to_bytes();
-    Ok(body.to_vec())
+        .map_err(|_| FetchError::Timeout { url: url.to_owned(), secs: timeout.as_secs() })?
+}
+
+/// Stream `GET url` (following redirects) into `dest` without buffering the body, passing
+/// every chunk to `inspect` (a running checksum). Fails when no data arrives for `idle`.
+/// Returns the bytes written.
+pub async fn download(
+    url: &str,
+    headers: &[(&str, &str)],
+    dest: &std::path::Path,
+    idle: Duration,
+    mut inspect: impl FnMut(&[u8]),
+) -> Result<u64, FetchError> {
+    let timeout = || FetchError::Timeout { url: url.to_owned(), secs: idle.as_secs() };
+    let io = |source| FetchError::Io { path: dest.to_owned(), source };
+    let mut body =
+        tokio::time::timeout(idle, follow(url, headers)).await.map_err(|_| timeout())??.into_body();
+    let mut file = tokio::fs::File::create(dest).await.map_err(io)?;
+    let mut written = 0_u64;
+    while let Some(frame) = tokio::time::timeout(idle, body.frame()).await.map_err(|_| timeout())? {
+        let frame = frame.map_err(|e| FetchError::Request { url: url.to_owned(), source: e })?;
+        if let Ok(data) = frame.into_data() {
+            inspect(&data);
+            file.write_all(&data).await.map_err(io)?;
+            written += data.len() as u64;
+        }
+    }
+    file.flush().await.map_err(io)?;
+    file.sync_all().await.map_err(io)?;
+    Ok(written)
 }
 
 fn is_loopback(host: &str) -> bool {

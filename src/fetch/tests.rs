@@ -56,3 +56,27 @@ async fn fetches_a_public_jwks_over_tls() {
     let set: jsonwebtoken::jwk::JwkSet = serde_json::from_slice(&body).expect("jwks");
     assert_ne!(set.keys.len(), 0);
 }
+
+#[test]
+fn redirects_resolve_and_never_downgrade() {
+    let from = "https://download.example/europe/lu.osm.pbf";
+    assert_eq!(
+        redirect_target(from, "/europe/lu/lu.osm.pbf").as_deref(),
+        Some("https://download.example/europe/lu/lu.osm.pbf")
+    );
+    assert_eq!(
+        redirect_target(from, "https://mirror.example/lu.osm.pbf").as_deref(),
+        Some("https://mirror.example/lu.osm.pbf")
+    );
+    assert_eq!(
+        redirect_target("https://download.example", "/x").as_deref(),
+        Some("https://download.example/x")
+    );
+    assert_eq!(redirect_target(from, "http://169.254.169.254/latest/meta-data/"), None);
+    assert_eq!(redirect_target(from, "http://127.0.0.1/x"), None);
+    assert_eq!(redirect_target(from, "lu/lu.osm.pbf"), None, "relative paths are not followed");
+    assert_eq!(
+        redirect_target("http://127.0.0.1:9/a", "http://127.0.0.1:9/b").as_deref(),
+        Some("http://127.0.0.1:9/b")
+    );
+}
