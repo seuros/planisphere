@@ -344,23 +344,31 @@ impl DatabaseConfig {
 pub const DATABASE_URL_ENV: &str = "PLANISPHERE_DATABASE_URL";
 /// Overrides `public_url`, so one config file serves every deployment.
 pub const PUBLIC_URL_ENV: &str = "PLANISPHERE_PUBLIC_URL";
+/// Overrides `geocoder.countries` (comma-separated codes), so deployments sharing a
+/// config file can load different countries.
+pub const GEOCODER_COUNTRIES_ENV: &str = "PLANISPHERE_GEOCODER_COUNTRIES";
 
 /// Values the environment overrides, applied before validation.
 #[derive(Debug, Default)]
 struct Overrides {
     database_url: Option<String>,
     public_url: Option<String>,
+    geocoder_countries: Option<String>,
 }
 
 impl Config {
-    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL` and `$PLANISPHERE_PUBLIC_URL`, and
-    /// resolve relative paths against the config file's directory.
+    /// Read `path`, apply `$PLANISPHERE_DATABASE_URL`, `$PLANISPHERE_PUBLIC_URL` and
+    /// `$PLANISPHERE_GEOCODER_COUNTRIES`, and resolve relative paths against the config
+    /// file's directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
         let env = |name| std::env::var(name).ok().filter(|value: &String| !value.trim().is_empty());
-        let overrides =
-            Overrides { database_url: env(DATABASE_URL_ENV), public_url: env(PUBLIC_URL_ENV) };
+        let overrides = Overrides {
+            database_url: env(DATABASE_URL_ENV),
+            public_url: env(PUBLIC_URL_ENV),
+            geocoder_countries: env(GEOCODER_COUNTRIES_ENV),
+        };
         Self::build(&raw, overrides, path.parent())
     }
 
@@ -376,6 +384,14 @@ impl Config {
         }
         if let Some(url) = overrides.public_url {
             config.public_url = Some(url);
+        }
+        if let Some(list) = overrides.geocoder_countries {
+            config.geocoder.get_or_insert_with(GeocoderConfig::default).countries = list
+                .split(',')
+                .map(str::trim)
+                .filter(|code| !code.is_empty())
+                .map(str::to_owned)
+                .collect();
         }
         if let Some(base) = base {
             let resolve = |path: &mut PathBuf| {

@@ -70,7 +70,7 @@ fn env_url_overrides_and_style_resolves_beside_config() {
     let raw = format!("{VALID}\n[wms]\nstyle = \"styles/dark.json\"\n");
     let base = std::path::Path::new("/etc/planisphere");
     let overrides =
-        Overrides { database_url: Some("postgres://from-env/gis".into()), public_url: None };
+        Overrides { database_url: Some("postgres://from-env/gis".into()), ..Overrides::default() };
     let config = Config::build(&raw, overrides, Some(base)).expect("valid");
     assert_eq!(config.database.url, "postgres://from-env/gis");
     assert_eq!(
@@ -87,7 +87,7 @@ fn env_url_overrides_and_style_resolves_beside_config() {
 #[test]
 fn env_public_url_overrides_the_file_and_is_validated() {
     let raw = format!("public_url = \"https://file.example\"\n{VALID}");
-    let env = |url: &str| Overrides { database_url: None, public_url: Some(url.into()) };
+    let env = |url: &str| Overrides { public_url: Some(url.into()), ..Overrides::default() };
     let config = Config::build(&raw, env("https://maps.example/tiles-root"), None).expect("valid");
     assert_eq!(config.public_url.as_deref(), Some("https://maps.example/tiles-root"));
     let config = Config::build(&raw, Overrides::default(), None).expect("valid");
@@ -96,6 +96,27 @@ fn env_public_url_overrides_the_file_and_is_validated() {
         Config::build(&raw, env("maps.example"), None),
         Err(ConfigError::Invalid("public_url must start with http:// or https://"))
     );
+}
+
+#[test]
+fn env_geocoder_countries_override_the_file_and_are_validated() {
+    let env =
+        |list: &str| Overrides { geocoder_countries: Some(list.into()), ..Overrides::default() };
+
+    let config = Config::build(VALID, env(" fr, de ,,"), None).expect("valid");
+    assert_eq!(config.geocoder.expect("section created").countries, ["FR", "DE"]);
+
+    let raw = format!("{VALID}\n[geocoder]\ncountries = [\"LU\"]\nschema = \"geo\"\n");
+    let geocoder = Config::build(&raw, env("PT"), None).expect("valid").geocoder.expect("section");
+    assert_eq!(
+        (geocoder.countries.as_slice(), geocoder.schema.as_str()),
+        (["PT".to_owned()].as_slice(), "geo")
+    );
+    let file =
+        Config::build(&raw, Overrides::default(), None).expect("valid").geocoder.expect("section");
+    assert_eq!(file.countries, ["LU"], "file value without env override");
+
+    assert_matches!(Config::build(VALID, env("FRA"), None), Err(ConfigError::Invalid(_)));
 }
 
 #[test]

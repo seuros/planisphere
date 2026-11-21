@@ -411,7 +411,7 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | `wms.max_size`, `max_tiles` | 4096, 64 | GetMap limits |
 | `wms.font` | bundled Noto Sans | Label font (TrueType/OpenType), relative to the config file |
 | `mcp.enabled`, `token_env` | true, `PLANISPHERE_MCP_TOKEN` | |
-| `geocoder.countries` | (none) | ISO 3166-1 alpha-2 codes `geocoder sync` loads; see [Geocoder](#geocoder) |
+| `geocoder.countries` | (none) | ISO 3166-1 alpha-2 codes `geocoder sync` loads; overridden by `$PLANISPHERE_GEOCODER_COUNTRIES` (comma-separated); see [Geocoder](#geocoder) |
 | `geocoder.schema` | `planisphere_geocoder` | address table and lookup functions |
 | `geocoder.data_dir` | `~/.cache/planisphere/geocoder` | extract downloads, relative to the config file |
 | `geocoder.index_url` | Geofabrik `index-v1-nogeom.json` | extract index |
