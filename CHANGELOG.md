@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.6](https://github.com/seuros/planisphere/compare/planisphere-v0.1.5...planisphere-v0.1.6) (2026-11-21)
+
+
+### Features
+
+* **worker:** planisphere worker schedules and runs the geocoder sync through stampeded ([89c4b06](https://github.com/seuros/planisphere/commit/89c4b06591c2098b0be8dabad30db2810a951796))
+
+
+### Bug Fixes
+
+* **geocoder:** release the schema lock and any open transaction when a sync ends ([96a6d37](https://github.com/seuros/planisphere/commit/96a6d3739605ec3673814a39eabfff7a01e5ea6e))
+
 ## [0.1.5](https://github.com/seuros/planisphere/compare/planisphere-v0.1.4...planisphere-v0.1.5) (2026-11-21)
 
 
