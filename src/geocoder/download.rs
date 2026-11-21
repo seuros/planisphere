@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use md5::{Digest as _, Md5};
+use stampeded::FreeSpace;
 
+use super::space::{self, Shortage};
 use crate::fetch::{self, FetchError};
 
 /// Index and checksum files are small; anything near this is not one.
@@ -22,6 +24,8 @@ pub enum DownloadError {
     BadChecksumFile(String),
     #[error("{url}: md5 {actual} does not match the published {expected}")]
     Mismatch { url: String, expected: String, actual: String },
+    #[error(transparent)]
+    NoRoom(#[from] Shortage),
     #[error("{path}")]
     Io {
         path: PathBuf,
@@ -62,7 +66,14 @@ pub fn parse_md5(body: &[u8]) -> Option<String> {
 /// with the published digest is kept; otherwise it is streamed to `dest.part` and renamed
 /// into place once it verifies. A digest that changed mid-download (Geofabrik republished)
 /// is re-checked once against a fresh `.md5`.
-pub async fn fetch_verified(url: &str, dest: &Path) -> Result<Local, DownloadError> {
+///
+/// Before a download, the filesystem must hold the file (its `Content-Length`) and still
+/// keep `reserve` free, or it fails with [`DownloadError::NoRoom`] having fetched nothing.
+pub async fn fetch_verified(
+    url: &str,
+    dest: &Path,
+    reserve: FreeSpace,
+) -> Result<Local, DownloadError> {
     let checksum_url = format!("{url}.md5");
     let expected = published_md5(&checksum_url).await?;
     if let Some(actual) = file_md5(dest).await?
@@ -71,8 +82,9 @@ pub async fn fetch_verified(url: &str, dest: &Path) -> Result<Local, DownloadErr
         return Ok(Local { path: dest.to_owned(), md5: actual, downloaded: false });
     }
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    tokio::fs::create_dir_all(parent).await.map_err(|source| io(parent, source))?;
     let part = dest.with_extension("pbf.part");
+    ensure_room(url, parent, &part, reserve).await?;
+    tokio::fs::create_dir_all(parent).await.map_err(|source| io(parent, source))?;
     let agent = user_agent();
     let mut hasher = Md5::new();
     let result = fetch::download(url, &[("user-agent", &agent)], &part, IDLE_TIMEOUT, |chunk| {
@@ -90,6 +102,47 @@ pub async fn fetch_verified(url: &str, dest: &Path) -> Result<Local, DownloadErr
     }
     tokio::fs::rename(&part, dest).await.map_err(|source| io(dest, source))?;
     Ok(Local { path: dest.to_owned(), md5: actual, downloaded: true })
+}
+
+/// Refuse a download that would leave less than `reserve` free in `dir`. A size the server
+/// does not give counts as zero, and free space that cannot be read lets the download go
+/// ahead (it then fails on a full disk and leaves no partial file); both are logged.
+async fn ensure_room(
+    url: &str,
+    dir: &Path,
+    part: &Path,
+    reserve: FreeSpace,
+) -> Result<(), DownloadError> {
+    let agent = user_agent();
+    let expected = match fetch::content_length(url, &[("user-agent", &agent)], SMALL_TIMEOUT).await
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            tracing::warn!(url, "no Content-Length for the extract: checking the reserve alone");
+            0
+        }
+        Err(error) => {
+            let error = crate::errors::chain(&error);
+            tracing::warn!(
+                url,
+                error,
+                "HEAD for the extract size failed: checking the reserve alone"
+            );
+            0
+        }
+    };
+    let space = match space::probe(dir).await {
+        Ok(space) => space,
+        Err(error) => {
+            tracing::warn!(dir = %dir.display(), error, "cannot read free space: downloading anyway");
+            return Ok(());
+        }
+    };
+    // `fetch::download` truncates a leftover partial file, so its space comes back.
+    let reclaimable = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+    space::check(dir, space, expected, reclaimable, reserve)?;
+    tracing::debug!(dir = %dir.display(), expected, available = space.available, "room for the extract");
+    Ok(())
 }
 
 async fn published_md5(url: &str) -> Result<String, DownloadError> {

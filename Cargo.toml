@@ -53,9 +53,9 @@ serde_json = "1.0.154"
 shed-machines = ">=0.5"
 # PostgreSQL: rustls on ring with the OS trust store, as for every other TLS client here.
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "json"] }
-# The job queue behind `planisphere worker`: the library only. Postgres TLS comes from
-# the sqlx features above, so stampeded's own TLS backends stay off.
-stampeded = { version = "0.12", default-features = false }
+# The job queue behind `planisphere worker`: the library and its host-vitals admission.
+# Postgres TLS comes from the sqlx features above, so stampeded's own TLS backends stay off.
+stampeded = { version = "0.13", default-features = false, features = ["vitals"] }
 thiserror = "2.0.21"
 throttle-machines = { version = ">=0.6", features = ["std"] }
 tiny-skia = "0.12.0"
@@ -64,6 +64,8 @@ toml = "1.1.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 usage-rs = "7.0.0"
+# Free space under the geocoder data_dir before a download; stampeded's vitals use the same probe.
+vitals-machines = { version = "0.4", features = ["probe"] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 
 [dev-dependencies]

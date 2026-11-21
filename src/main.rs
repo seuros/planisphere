@@ -153,7 +153,8 @@ async fn geocoder_sync(path: &std::path::Path) -> anyhow::Result<()> {
     let iam = db::iam(&config.database)?;
     let pool = db::pool(&config.database, iam).await?;
     db::probe(&pool).await?;
-    let loaded = geocoder::sync(geocoder, &config.functions, &pool).await?;
+    let reserve = config.worker.download_reserve();
+    let loaded = geocoder::sync(geocoder, &config.functions, &pool, reserve).await?;
     let rows: u64 = loaded.iter().map(|l| l.rows).sum();
     tracing::info!(countries = loaded.len(), rows, "geocoder sync done");
     Ok(())

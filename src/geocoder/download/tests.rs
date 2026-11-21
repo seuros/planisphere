@@ -8,6 +8,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 
 const PBF: &[u8] = include_bytes!("../testdata/addresses.osm.pbf");
+/// No reserve: these tests are about fetching, not disk space.
+const ROOM: FreeSpace = FreeSpace::Bytes(0);
+/// A reserve no filesystem can keep once anything is written to it.
+const NO_ROOM: FreeSpace = FreeSpace::Percent(100.0);
 
 /// `(status, extra header lines, body)`.
 type Reply = (u16, String, Vec<u8>);
@@ -53,7 +57,9 @@ impl Server {
                     body.len()
                 );
                 socket.write_all(head.as_bytes()).await.unwrap();
-                socket.write_all(&body).await.unwrap();
+                if !text.starts_with("head ") {
+                    socket.write_all(&body).await.unwrap();
+                }
             }
         });
         server
@@ -71,7 +77,11 @@ impl Server {
     }
 
     fn hits(&self, path: &str) -> usize {
-        let line = format!("get {path} ");
+        self.count("get", path)
+    }
+
+    fn count(&self, method: &str, path: &str) -> usize {
+        let line = format!("{method} {path} ");
         self.requests.lock().unwrap().iter().filter(|r| r.starts_with(&line)).count()
     }
 }
@@ -114,14 +124,16 @@ async fn downloads_follows_redirects_verifies_and_then_skips() {
 
     let dir = tempfile::TempDir::new().unwrap();
     let dest = dir.path().join("nested/luxembourg.osm.pbf");
-    let local = fetch_verified(&server.url("/europe/lu.osm.pbf"), &dest).await.expect("download");
+    let local =
+        fetch_verified(&server.url("/europe/lu.osm.pbf"), &dest, ROOM).await.expect("download");
     assert!(local.downloaded);
     assert_eq!(local.md5, md5_of(PBF));
     assert_eq!(std::fs::read(&dest).unwrap(), PBF);
     assert!(!dest.with_extension("pbf.part").exists());
     assert_eq!(server.hits("/europe/lu/lu.osm.pbf"), 1);
 
-    let again = fetch_verified(&server.url("/europe/lu.osm.pbf"), &dest).await.expect("cached");
+    let again =
+        fetch_verified(&server.url("/europe/lu.osm.pbf"), &dest, ROOM).await.expect("cached");
     assert!(!again.downloaded, "matching file on disk is kept");
     assert_eq!(server.hits("/europe/lu/lu.osm.pbf"), 1, "no second download");
 
@@ -139,7 +151,7 @@ async fn a_changed_file_on_disk_is_replaced() {
     let dir = tempfile::TempDir::new().unwrap();
     let dest = dir.path().join("x.osm.pbf");
     std::fs::write(&dest, b"stale extract").unwrap();
-    let local = fetch_verified(&server.url("/x.osm.pbf"), &dest).await.expect("download");
+    let local = fetch_verified(&server.url("/x.osm.pbf"), &dest, ROOM).await.expect("download");
     assert!(local.downloaded);
     assert_eq!(std::fs::read(&dest).unwrap(), PBF);
 }
@@ -151,7 +163,7 @@ async fn a_checksum_mismatch_keeps_nothing() {
     server.route("/x.osm.pbf.md5", 200, "", md5_of(b"something else").as_bytes());
     let dir = tempfile::TempDir::new().unwrap();
     let dest = dir.path().join("x.osm.pbf");
-    let error = fetch_verified(&server.url("/x.osm.pbf"), &dest).await.unwrap_err();
+    let error = fetch_verified(&server.url("/x.osm.pbf"), &dest, ROOM).await.unwrap_err();
     assert!(matches!(error, DownloadError::Mismatch { .. }), "{error}");
     assert!(!dest.exists() && !dest.with_extension("pbf.part").exists());
     assert_eq!(server.hits("/x.osm.pbf.md5"), 2, "re-checked once against a fresh checksum");
@@ -164,12 +176,12 @@ async fn http_errors_and_bad_checksum_files_fail() {
     server.route("/html.osm.pbf.md5", 200, "", b"<html>not here</html>");
     let dir = tempfile::TempDir::new().unwrap();
     let dest = dir.path().join("x.osm.pbf");
-    let error = fetch_verified(&server.url("/gone.osm.pbf"), &dest).await.unwrap_err();
+    let error = fetch_verified(&server.url("/gone.osm.pbf"), &dest, ROOM).await.unwrap_err();
     assert!(matches!(error, DownloadError::Fetch(FetchError::Status { .. })), "{error}");
     assert!(!dest.with_extension("pbf.part").exists());
-    let error = fetch_verified(&server.url("/html.osm.pbf"), &dest).await.unwrap_err();
+    let error = fetch_verified(&server.url("/html.osm.pbf"), &dest, ROOM).await.unwrap_err();
     assert!(matches!(error, DownloadError::BadChecksumFile(_)), "{error}");
-    let error = fetch_verified(&server.url("/missing.osm.pbf"), &dest).await.unwrap_err();
+    let error = fetch_verified(&server.url("/missing.osm.pbf"), &dest, ROOM).await.unwrap_err();
     assert!(matches!(error, DownloadError::Fetch(FetchError::Status { .. })), "{error}");
 }
 
@@ -184,7 +196,7 @@ async fn redirect_loops_stop() {
 #[tokio::test]
 async fn plain_http_downloads_are_refused_off_loopback() {
     let dir = tempfile::TempDir::new().unwrap();
-    let error = fetch_verified("http://download.example/x.osm.pbf", &dir.path().join("x"))
+    let error = fetch_verified("http://download.example/x.osm.pbf", &dir.path().join("x"), ROOM)
         .await
         .unwrap_err();
     assert!(matches!(error, DownloadError::Fetch(FetchError::Scheme(_))), "{error}");
@@ -197,4 +209,46 @@ async fn file_md5_of_a_missing_file_is_none() {
     let present = dir.path().join("some");
     std::fs::write(&present, PBF).unwrap();
     assert_eq!(file_md5(&present).await.unwrap(), Some(md5_of(PBF)));
+}
+
+#[tokio::test]
+async fn a_download_that_would_eat_the_reserve_is_refused_before_it_starts() {
+    let server = Server::start().await;
+    server.route("/x.osm.pbf", 200, "", PBF);
+    server.route("/x.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
+    let dir = tempfile::TempDir::new().unwrap();
+    let dest = dir.path().join("nested/x.osm.pbf");
+    let error = fetch_verified(&server.url("/x.osm.pbf"), &dest, NO_ROOM).await.unwrap_err();
+    let DownloadError::NoRoom(shortage) = error else { panic!("not NoRoom: {error}") };
+    assert_eq!(shortage.expected, PBF.len() as u64, "sized from the HEAD Content-Length");
+    assert_eq!(shortage.reserve, NO_ROOM);
+    assert!(shortage.to_string().contains("worker.vitals.min_free"), "{shortage}");
+    assert_eq!(server.count("head", "/x.osm.pbf"), 1);
+    assert_eq!(server.hits("/x.osm.pbf"), 0, "nothing downloaded");
+    assert!(!dest.parent().unwrap().exists(), "nothing created");
+}
+
+#[tokio::test]
+async fn an_extract_already_on_disk_needs_no_room() {
+    let server = Server::start().await;
+    server.route("/x.osm.pbf", 200, "", PBF);
+    server.route("/x.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
+    let dir = tempfile::TempDir::new().unwrap();
+    let dest = dir.path().join("x.osm.pbf");
+    std::fs::write(&dest, PBF).unwrap();
+    let local = fetch_verified(&server.url("/x.osm.pbf"), &dest, NO_ROOM).await.expect("kept");
+    assert!(!local.downloaded);
+    assert_eq!(server.count("head", "/x.osm.pbf"), 0, "no size check without a download");
+}
+
+#[tokio::test]
+async fn a_missing_size_still_checks_the_reserve() {
+    let server = Server::start().await;
+    server.route("/x.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
+    let dir = tempfile::TempDir::new().unwrap();
+    let dest = dir.path().join("x.osm.pbf");
+    // HEAD answers 404: the size is unknown, counted as zero, and the reserve still applies.
+    let error = fetch_verified(&server.url("/x.osm.pbf"), &dest, NO_ROOM).await.unwrap_err();
+    let DownloadError::NoRoom(shortage) = error else { panic!("not NoRoom: {error}") };
+    assert_eq!(shortage.expected, 0);
 }

@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod vitals;
+
+pub use vitals::{DOWNLOAD_MARGIN, VitalsSettings};
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading {path}")]
@@ -67,6 +71,8 @@ pub struct WorkerConfig {
     /// handed back to the queue.
     pub shutdown_grace_secs: u64,
     pub geocoder_sync: JobSchedule,
+    /// Host vitals that stop claiming while short (`[worker.vitals]`). Unset: none watched.
+    pub vitals: Option<VitalsSettings>,
 }
 
 impl Default for WorkerConfig {
@@ -80,6 +86,7 @@ impl Default for WorkerConfig {
             pool_size: 4,
             shutdown_grace_secs: 20,
             geocoder_sync: JobSchedule::default(),
+            vitals: None,
         }
     }
 }
@@ -108,7 +115,16 @@ impl WorkerConfig {
         (!self.queue.trim().is_empty()).ok_or(ConfigError::Invalid("worker.queue is empty"))?;
         (!self.owner.trim().is_empty()).ok_or(ConfigError::Invalid("worker.owner is empty"))?;
         (self.pool_size > 0).ok_or(ConfigError::Invalid("worker.pool_size must be > 0"))?;
+        if let Some(vitals) = &self.vitals {
+            vitals.validate()?;
+        }
         self.geocoder_sync.validate()
+    }
+
+    /// What a geocoder download must leave free on `data_dir`: `vitals.min_free`, else
+    /// [`DOWNLOAD_MARGIN`]. The one-shot `geocoder sync` honours it too.
+    pub fn download_reserve(&self) -> stampeded::FreeSpace {
+        self.vitals.as_ref().map_or(DOWNLOAD_MARGIN, |v| v.min_free)
     }
 }
 

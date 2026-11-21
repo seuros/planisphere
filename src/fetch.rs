@@ -123,11 +123,15 @@ async fn send(
 /// Redirects followed by [`get_limited`] and [`download`].
 const MAX_REDIRECTS: usize = 5;
 
-/// `GET url`, following redirects (each hop passes the same scheme check), to a 200.
-async fn follow(url: &str, headers: &[(&str, &str)]) -> Result<Response<Body>, FetchError> {
+/// `method url`, following redirects (each hop passes the same scheme check), to a 200.
+async fn follow(
+    method: &Method,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<Response<Body>, FetchError> {
     let mut url = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        let response = send(Method::GET, &url, headers).await?;
+        let response = send(method.clone(), &url, headers).await?;
         let status = response.status();
         if status == StatusCode::OK {
             return Ok(response);
@@ -165,10 +169,28 @@ pub async fn get_limited(
     limit: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>, FetchError> {
-    let fetch = async { collect(url, follow(url, headers).await?.into_body(), limit).await };
+    let fetch =
+        async { collect(url, follow(&Method::GET, url, headers).await?.into_body(), limit).await };
     tokio::time::timeout(timeout, fetch)
         .await
         .map_err(|_| FetchError::Timeout { url: url.to_owned(), secs: timeout.as_secs() })?
+}
+
+/// `HEAD url` following redirects: the `Content-Length` of the 200, `None` when it sends
+/// none (or one that is not a number).
+pub async fn content_length(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Option<u64>, FetchError> {
+    let response = tokio::time::timeout(timeout, follow(&Method::HEAD, url, headers))
+        .await
+        .map_err(|_| FetchError::Timeout { url: url.to_owned(), secs: timeout.as_secs() })??;
+    Ok(response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok()))
 }
 
 /// Stream `GET url` (following redirects) into `dest` without buffering the body, passing
@@ -183,8 +205,10 @@ pub async fn download(
 ) -> Result<u64, FetchError> {
     let timeout = || FetchError::Timeout { url: url.to_owned(), secs: idle.as_secs() };
     let io = |source| FetchError::Io { path: dest.to_owned(), source };
-    let mut body =
-        tokio::time::timeout(idle, follow(url, headers)).await.map_err(|_| timeout())??.into_body();
+    let mut body = tokio::time::timeout(idle, follow(&Method::GET, url, headers))
+        .await
+        .map_err(|_| timeout())??
+        .into_body();
     let mut file = tokio::fs::File::create(dest).await.map_err(io)?;
     let mut written = 0_u64;
     while let Some(frame) = tokio::time::timeout(idle, body.frame()).await.map_err(|_| timeout())? {

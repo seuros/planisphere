@@ -229,7 +229,9 @@ async fn a_finished_sync_releases_its_schema_lock() {
     let geocoder = config.geocoder.as_ref().expect("geocoder");
     let pool = crate::db::pool(&config.database, None).await.expect("pool");
     for _ in 0..2 {
-        geocoder::sync(geocoder, &config.functions, &pool).await.expect("sync");
+        geocoder::sync(geocoder, &config.functions, &pool, crate::config::DOWNLOAD_MARGIN)
+            .await
+            .expect("sync");
     }
     let other = sqlx::PgPool::connect(&url).await.expect("other session");
     let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
@@ -285,7 +287,9 @@ async fn geofabrik() -> String {
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes()).await;
-            let _ = socket.write_all(body).await;
+            if !text.starts_with("HEAD ") {
+                let _ = socket.write_all(body).await;
+            }
         }
     });
     base
@@ -362,6 +366,114 @@ async fn the_worker_runs_a_fired_schedule_and_loads_addresses() {
     queue.sync_schedules(&owner, &[]).await.expect("cleanup schedule");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
         .execute(queue.pool())
+        .await
+        .expect("cleanup schema");
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn a_worker_short_of_disk_space_claims_nothing() {
+    let url = live_url();
+    let data = tempfile::TempDir::new().expect("data dir");
+    // Not there yet: the worker creates it before the first probe.
+    let data_dir = data.path().join("geocoder");
+    let owner = unique("planisphere_test");
+    let queue_name = unique("planisphere_test");
+    let config = Config::parse(&format!(
+        "listen = \"127.0.0.1:1\"\n[database]\nurl = \"{url}\"\n\
+         [geocoder]\ncountries = [\"LU\"]\ndata_dir = \"{}\"\n\
+         index_url = \"http://127.0.0.1:1/index.json\"\n\
+         [worker]\nqueue = \"{queue_name}\"\nowner = \"{owner}\"\nshutdown_grace_secs = 1\n\
+         [worker.vitals]\nmin_free = \"1000000TiB\"\nprobe_interval_secs = 1\n",
+        data_dir.display()
+    ))
+    .expect("config");
+
+    let queue = jobs_queue(&url).await;
+    queue.create_queue(&queue_name).await.expect("queue partition");
+    let job = queue
+        .enqueue(stampeded::NewJob::new(&queue_name, GEOCODER_SYNC_TASK))
+        .await
+        .expect("enqueue")
+        .expect("not deduplicated");
+
+    let (stop, stopped) = watch::channel(false);
+    let worker = tokio::spawn({
+        let config = std::sync::Arc::new(config);
+        async move { run_until(&config, stopped).await }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let vitals = loop {
+        let vitals: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT metadata->'vitals' FROM stampeded_workers WHERE $1 = ANY(queues)",
+        )
+        .bind(&queue_name)
+        .fetch_optional(queue.pool())
+        .await
+        .expect("worker row")
+        .flatten();
+        if let Some(vitals) = vitals {
+            break vitals;
+        }
+        assert!(!worker.is_finished(), "the worker stopped: {:?}", worker.await);
+        assert!(Instant::now() < deadline, "the worker never recorded its vitals");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(data_dir.is_dir(), "data_dir created before probing");
+    assert_eq!(vitals["admitting"], false, "{vitals}");
+    assert_eq!(vitals["phase"], "warning", "{vitals}");
+    let vital = vitals["vital"].as_str().expect("holding vital");
+    assert!(vital.starts_with("disk:") && vital.ends_with("geocoder"), "{vital}");
+
+    // Several claim rounds and probes later, the job is still waiting.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (state, attempt): (String, i16) =
+        sqlx::query_as("SELECT state::text, attempt FROM stampeded_jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(queue.pool())
+            .await
+            .expect("job row");
+    assert_eq!((state.as_str(), attempt), ("available", 0), "a paused worker claims nothing");
+
+    stop.send_replace(true);
+    worker.await.expect("worker task").expect("worker ran");
+    sqlx::query("DELETE FROM stampeded_jobs WHERE id = $1")
+        .bind(job)
+        .execute(queue.pool())
+        .await
+        .expect("cleanup job");
+    queue.sync_schedules(&owner, &[]).await.expect("cleanup schedule");
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn a_sync_without_room_for_the_extract_downloads_nothing() {
+    let url = live_url();
+    let base = geofabrik().await;
+    let data = tempfile::TempDir::new().expect("data dir");
+    let schema = unique("planisphere_geocoder_test");
+    let config = Config::parse(&format!(
+        "listen = \"127.0.0.1:1\"\n[database]\nurl = \"{url}\"\n\
+         [geocoder]\ncountries = [\"LU\"]\nschema = \"{schema}\"\ndata_dir = \"{}\"\n\
+         index_url = \"{base}/index.json\"\n",
+        data.path().display()
+    ))
+    .expect("config");
+    let geocoder = config.geocoder.as_ref().expect("geocoder");
+    let pool = crate::db::pool(&config.database, None).await.expect("pool");
+    let error =
+        geocoder::sync(geocoder, &config.functions, &pool, stampeded::FreeSpace::Percent(100.0))
+            .await
+            .unwrap_err();
+    let GeocoderError::NoRoom { shortages, total } = &error else { panic!("not NoRoom: {error}") };
+    assert_eq!((shortages.len(), *total), (1, 1));
+    assert!(shortages[0].expected > 0, "sized from the extract's Content-Length");
+    assert_eq!(std::fs::read_dir(data.path()).expect("data dir").count(), 0, "nothing written");
+
+    let other = sqlx::PgPool::connect(&url).await.expect("cleanup session");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
+        .execute(&other)
         .await
         .expect("cleanup schema");
 }

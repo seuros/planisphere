@@ -8,6 +8,7 @@
 pub mod download;
 pub mod extract;
 pub mod index;
+pub mod space;
 pub mod sql;
 pub mod store;
 
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use sqlx::PgConnection;
+use stampeded::FreeSpace;
 use tokio::sync::mpsc;
 
 use crate::config::{FunctionsConfig, GeocoderConfig};
@@ -52,6 +54,14 @@ pub enum GeocoderError {
     Reader(#[from] tokio::task::JoinError),
     #[error("{failed} of {total} countries failed to sync")]
     Failed { failed: usize, total: usize },
+    /// Every country that did not sync was refused for disk space: nothing else is wrong,
+    /// so the run is worth retrying once space is freed.
+    #[error(
+        "{} of {total} countries not synced for lack of disk space: {}",
+        shortages.len(),
+        shortages.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    )]
+    NoRoom { shortages: Vec<space::Shortage>, total: usize },
 }
 
 /// One country's completed load.
@@ -68,11 +78,14 @@ pub struct Loaded {
 
 /// Bring the database in line with `config`: schema and functions, removed countries
 /// deleted, every configured country reloaded. One country failing does not stop the
-/// others; the run then ends in [`GeocoderError::Failed`].
+/// others; the run then ends in [`GeocoderError::Failed`], or in
+/// [`GeocoderError::NoRoom`] when every failure was a download refused because it would
+/// leave less than `reserve` free in the data directory.
 pub async fn sync(
     config: &GeocoderConfig,
     functions: &FunctionsConfig,
     pool: &Pool,
+    reserve: FreeSpace,
 ) -> Result<Vec<Loaded>, GeocoderError> {
     if !functions.schemas.contains(&config.schema) {
         tracing::warn!(
@@ -85,7 +98,7 @@ pub async fn sync(
     // sync cut short (timeout, shutdown) must not leave a pooled connection holding it or
     // mid-transaction. Closing the connection, or dropping it, releases both.
     let mut conn = pool.get().await?.detach();
-    let result = sync_locked(&mut conn, config).await;
+    let result = sync_locked(&mut conn, config, reserve).await;
     if let Err(error) = sqlx::Connection::close(conn).await {
         tracing::debug!(error = crate::errors::chain(&error), "closing the geocoder connection");
     }
@@ -95,6 +108,7 @@ pub async fn sync(
 async fn sync_locked(
     client: &mut PgConnection,
     config: &GeocoderConfig,
+    reserve: FreeSpace,
 ) -> Result<Vec<Loaded>, GeocoderError> {
     sqlx::raw_sql(
         "SET statement_timeout = 0; SET client_min_messages = warning; \
@@ -141,8 +155,9 @@ async fn sync_locked(
     let index = download::get_small(&config.index_url).await.map_err(GeocoderError::Index)?;
     let data_dir = config.data_dir();
     let mut loaded = Vec::new();
+    let mut shortages = Vec::new();
     for country in &config.countries {
-        match sync_country(client, config, &index, &data_dir, country).await {
+        match sync_country(client, config, &index, &data_dir, country, reserve).await {
             Ok(done) => {
                 tracing::info!(
                     country = done.country,
@@ -156,6 +171,10 @@ async fn sync_locked(
                 );
                 loaded.push(done);
             }
+            Err(GeocoderError::Download(download::DownloadError::NoRoom(shortage))) => {
+                tracing::warn!(country, error = %shortage, "country deferred: not enough disk space");
+                shortages.push(shortage);
+            }
             Err(error) => {
                 tracing::error!(
                     country,
@@ -165,11 +184,12 @@ async fn sync_locked(
             }
         }
     }
-    if loaded.len() < config.countries.len() {
-        return Err(GeocoderError::Failed {
-            failed: config.countries.len() - loaded.len(),
-            total: config.countries.len(),
-        });
+    let (failed, total) = (config.countries.len() - loaded.len(), config.countries.len());
+    if failed > 0 && failed == shortages.len() {
+        return Err(GeocoderError::NoRoom { shortages, total });
+    }
+    if failed > 0 {
+        return Err(GeocoderError::Failed { failed, total });
     }
     Ok(loaded)
 }
@@ -180,13 +200,14 @@ async fn sync_country(
     index_json: &[u8],
     data_dir: &std::path::Path,
     country: &str,
+    reserve: FreeSpace,
 ) -> Result<Loaded, GeocoderError> {
     let started = Instant::now();
     let extract =
         index::resolve(index_json, country, config.extracts.get(country).map(String::as_str))?;
     let dest = data_dir.join(format!("{}.osm.pbf", extract.id.replace('/', "_")));
     tracing::info!(country, region = extract.id, url = extract.pbf_url, "checking extract");
-    let local = download::fetch_verified(&extract.pbf_url, &dest).await?;
+    let local = download::fetch_verified(&extract.pbf_url, &dest, reserve).await?;
     tracing::info!(
         country,
         path = %local.path.display(),

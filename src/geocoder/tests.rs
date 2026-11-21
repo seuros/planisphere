@@ -43,7 +43,9 @@ impl Fixture {
         .expect("config");
         let pool = crate::db::pool(&config.database, None).await.expect("pool");
         let geocoder = config.geocoder.as_ref().expect("geocoder");
-        sync(geocoder, &config.functions, &pool).await.expect("install");
+        sync(geocoder, &config.functions, &pool, crate::config::DOWNLOAD_MARGIN)
+            .await
+            .expect("install");
 
         let mut conn = pool.get().await.expect("connection").detach();
         let batch: Vec<extract::Address> = ROWS

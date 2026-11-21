@@ -209,6 +209,51 @@ error. Then it claims jobs from `worker.queue` one at a time and runs the sync i
 - Each cron occurrence runs once. To run the sync now, insert a job:
   `INSERT INTO stampeded_jobs (queue, task) VALUES ('planisphere', 'planisphere.geocoder.sync')`.
 
+#### Disk space and host vitals
+
+Extracts are large (France is about 5 GB) and land in `geocoder.data_dir`. Before any
+download, by the worker or by `geocoder sync`, the sync asks Geofabrik for the file's size
+(`HEAD`, `Content-Length`) and refuses to start when the download would leave less than
+`worker.vitals.min_free` free on that filesystem (1 GiB without `[worker.vitals]`). An
+extract already on disk with the published md5 needs no room and is not checked. A size
+the server does not give counts as zero (the reserve still applies); free space that
+cannot be read lets the download go ahead. Both are logged.
+
+- The worker reports a refused download as a deferred run: the job fails with a retry in
+  1 hour, the way it waits out a sync that holds the schema lock. Countries that fit still
+  load; only when every failure was for space is the run deferred rather than failed.
+- `geocoder sync` exits non-zero with `not enough free space in <data_dir>: the <size>
+  extract would leave <left> of <free> free, under the <reserve> reserve`.
+
+`[worker.vitals]` also stops the worker claiming jobs while the disk is short, through
+stampeded's [host-vitals admission](https://crates.io/crates/stampeded):
+
+```toml
+[worker.vitals]
+min_free = "2GiB"        # the default; or "10%" of the filesystem, or a byte count
+resume_free = "4GiB"     # claim again only above this (unset: above min_free)
+headroom_secs = 120      # and only once that has held this long
+```
+
+- On start the worker creates `data_dir` (made absolute against its working directory) and
+  watches the filesystem it is on, so a `data_dir` that is a symlink or a mount point is
+  followed to the volume the downloads use rather than an ancestor's.
+- Below `min_free` it stops claiming; a sync already running carries on. Claiming resumes
+  once free space is back above `resume_free` and has stayed there for `headroom_secs`.
+  The first probe runs before the first claim, so a worker started on a full disk claims
+  nothing.
+- `thermal_pressure = true` also pauses on OS thermal pressure (macOS and FreeBSD report
+  it; on Linux it is unknown and never pauses). Off by default: servers have their own
+  cooling policy.
+- Where to see it: the worker has no HTTP surface of its own. stampeded logs every pause
+  and resume (`host vitals: claiming paused; ...`, `host vitals: headroom held, claiming
+  resumed`) and records the
+  phase (`healthy`, `warning`, `stabilizing`, `recovered`, `unavailable`, `blocked`), the
+  holding vital and the reason in the worker row,
+  `SELECT metadata->'vitals' FROM stampeded_workers`, which stampeded's dashboard and its
+  `worker_status` MCP tool show as "claiming paused: ...". The worker logs what it watches
+  on start.
+
 ## Authentication and tenant isolation
 
 Each app signs its own users' tokens, planisphere verifies them, and PostgreSQL enforces
@@ -461,6 +506,10 @@ legend through `LegendURL`, which QGIS and web clients pick up.
 | `worker.migrate`, `maintenance` | true, true | install stampeded's schema; run its scheduler, reaper, expiry and pruning |
 | `worker.geocoder_sync.cron`, `timezone` | `20 4 * * *`, `UTC` | |
 | `worker.geocoder_sync.job_timeout_secs`, `expire_seconds` | 21600, 28800 | expiry must exceed the timeout |
+| `worker.vitals.min_free` | `2GiB` (section present) | pause claiming below it; every download must leave it free (1 GiB without the section); bytes, `"2GiB"`, `"500 MB"` or `"10%"`; see [Disk space and host vitals](#disk-space-and-host-vitals) |
+| `worker.vitals.resume_free` | `min_free` | claim again only above it |
+| `worker.vitals.thermal_pressure` | false | pause on OS thermal pressure (macOS, FreeBSD) |
+| `worker.vitals.headroom_secs`, `probe_interval_secs` | 120, 15 | headroom held before resuming; probe interval |
 
 `RUST_LOG` controls logging (default `info`).
 

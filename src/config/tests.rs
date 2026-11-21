@@ -287,3 +287,116 @@ fn worker_rejects_invalid_values() {
     let unknown = format!("{VALID}\n[worker]\nqueues = [\"a\"]\n");
     assert_matches!(Config::parse(&unknown), Err(ConfigError::Parse(_)));
 }
+
+#[test]
+fn worker_vitals_are_off_unless_configured() {
+    let config = Config::parse(VALID).expect("valid");
+    assert_eq!(config.worker.vitals, None);
+    assert_eq!(config.worker.download_reserve(), DOWNLOAD_MARGIN);
+}
+
+#[test]
+fn an_empty_vitals_section_watches_the_disk_with_defaults() {
+    let config = Config::parse(&format!("{VALID}\n[worker.vitals]\n")).expect("valid");
+    let vitals = config.worker.vitals.as_ref().expect("section present");
+    assert_eq!(vitals, &VitalsSettings::default());
+    assert_eq!(vitals.min_free, vitals::DEFAULT_MIN_FREE);
+    assert_eq!(vitals.min_free, stampeded::FreeSpace::Bytes(2 << 30));
+    assert_eq!(vitals.resume_free, None);
+    assert!(!vitals.thermal_pressure, "off on servers unless asked for");
+    assert_eq!((vitals.headroom_secs, vitals.probe_interval_secs), (120, 15));
+    assert_eq!(config.worker.download_reserve(), vitals::DEFAULT_MIN_FREE);
+}
+
+#[test]
+fn worker_vitals_section_parses() {
+    let raw = format!(
+        "{VALID}\n[worker.vitals]\nmin_free = \"10%\"\nresume_free = \"15 %\"\n\
+         thermal_pressure = true\nheadroom_secs = 300\nprobe_interval_secs = 5\n"
+    );
+    let config = Config::parse(&raw).expect("valid");
+    let vitals = config.worker.vitals.as_ref().expect("section");
+    assert_eq!(vitals.min_free, stampeded::FreeSpace::Percent(10.0));
+    assert_eq!(vitals.resume_free, Some(stampeded::FreeSpace::Percent(15.0)));
+    assert!(vitals.thermal_pressure);
+    assert_eq!((vitals.headroom_secs, vitals.probe_interval_secs), (300, 5));
+    assert_eq!(config.worker.download_reserve(), stampeded::FreeSpace::Percent(10.0));
+
+    let bytes =
+        format!("{VALID}\n[worker.vitals]\nmin_free = 5000000000\nresume_free = \"8GiB\"\n");
+    let vitals = Config::parse(&bytes).expect("valid").worker.vitals.expect("section");
+    assert_eq!(vitals.min_free, stampeded::FreeSpace::Bytes(5_000_000_000));
+    assert_eq!(vitals.resume_free, Some(stampeded::FreeSpace::Bytes(8 << 30)));
+}
+
+#[test]
+fn free_space_amounts() {
+    use stampeded::FreeSpace::{Bytes, Percent};
+    for (text, expected) in [
+        ("1048576", Bytes(1 << 20)),
+        ("2GiB", Bytes(2 << 30)),
+        ("2 gib", Bytes(2 << 30)),
+        ("1.5 GiB", Bytes(3 << 29)),
+        ("500 MB", Bytes(500_000_000)),
+        ("3kb", Bytes(3_000)),
+        ("1TiB", Bytes(1 << 40)),
+        ("7 B", Bytes(7)),
+        ("10%", Percent(10.0)),
+        (" 2.5 % ", Percent(2.5)),
+        ("0%", Percent(0.0)),
+    ] {
+        assert_eq!(vitals::parse_free_space(text), Some(expected), "{text}");
+    }
+    for bad in ["", "%", "lots", "2 GiBs", "-1GiB", "101%", "-5%", "NaN%", "99999999TiB", "1e3"] {
+        assert_eq!(vitals::parse_free_space(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn worker_vitals_reject_invalid_values() {
+    for section in [
+        "min_free = \"lots\"",
+        "min_free = -1",
+        "min_free = \"120%\"",
+        "min_free = true",
+        "resume_free = \"200%\"",
+        "probe_interval_secs = -1",
+        "unknown = 1",
+    ] {
+        let raw = format!("{VALID}\n[worker.vitals]\n{section}\n");
+        assert_matches!(Config::parse(&raw), Err(ConfigError::Parse(_)), "{section}");
+    }
+    for section in [
+        "probe_interval_secs = 0",
+        "min_free = \"4GiB\"\nresume_free = \"2GiB\"",
+        "min_free = \"20%\"\nresume_free = \"10%\"",
+    ] {
+        let raw = format!("{VALID}\n[worker.vitals]\n{section}\n");
+        assert_matches!(Config::parse(&raw), Err(ConfigError::Invalid(_)), "{section}");
+    }
+}
+
+#[test]
+fn worker_vitals_map_onto_stampeded() {
+    let raw = format!(
+        "{VALID}\n[worker.vitals]\nmin_free = \"2GiB\"\nresume_free = \"4GiB\"\n\
+         headroom_secs = 60\nprobe_interval_secs = 10\n"
+    );
+    let settings = Config::parse(&raw).expect("valid").worker.vitals.expect("section");
+    let dir = std::path::Path::new("/var/lib/planisphere/geocoder");
+    let mapped = settings.to_stampeded(Some(dir));
+    let [disk] = mapped.disks.as_slice() else { panic!("one disk: {mapped:?}") };
+    assert_eq!(disk.path, dir);
+    assert_eq!(disk.min_free, stampeded::FreeSpace::Bytes(2 << 30));
+    assert_eq!(disk.resume_free, Some(stampeded::FreeSpace::Bytes(4 << 30)));
+    assert!(!mapped.thermal_pressure);
+    assert_eq!(mapped.headroom_for, std::time::Duration::from_mins(1));
+    assert_eq!(mapped.probe_interval, std::time::Duration::from_secs(10));
+    mapped.validate().expect("stampeded accepts it");
+
+    // No geocoder, no data_dir: only thermal pressure, when asked for.
+    let thermal = VitalsSettings { thermal_pressure: true, ..VitalsSettings::default() };
+    let mapped = thermal.to_stampeded(None);
+    assert!(mapped.disks.is_empty() && mapped.thermal_pressure && mapped.is_enabled());
+    assert!(!VitalsSettings::default().to_stampeded(None).is_enabled(), "watches nothing");
+}

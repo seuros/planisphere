@@ -8,14 +8,21 @@
 //!
 //! On SIGTERM or SIGINT a running job gets `worker.shutdown_grace_secs` to finish; after
 //! that it is stopped and handed back to the queue with its attempt refunded.
+//!
+//! With `[worker.vitals]`, stampeded probes the filesystem under the geocoder's `data_dir`
+//! (created on start, so the probe reads the filesystem downloads land on) and stops
+//! claiming while it is short of space; a running sync is never stopped by it. stampeded
+//! logs every pause and resume and records the phase in the worker row's
+//! `metadata->'vitals'`.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use sqlx::postgres::PgPoolOptions;
 use stampeded::{Lease, Maintenance, MaintenanceConfig, PullConfig, Puller, Queue, Queues};
-use stampeded::{ScheduleChange, ScheduleSpec};
+use stampeded::{ScheduleChange, ScheduleSpec, VitalsConfig};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -33,6 +40,8 @@ const POLL: Duration = Duration::from_secs(5);
 const STOP_DRAIN: Duration = Duration::from_secs(5);
 /// A sync already running on the schema (`geocoder sync` by hand): try again after this.
 const BUSY_RETRY: Duration = Duration::from_mins(15);
+/// A download refused for disk space: try again after this; space rarely frees itself fast.
+const NO_ROOM_RETRY: Duration = Duration::from_hours(1);
 
 /// The geocoder sync's schedule key; schedule keys are unique across owners.
 pub fn geocoder_schedule_key(owner: &str) -> String {
@@ -90,6 +99,7 @@ pub async fn run_until(config: &Config, shutdown: watch::Receiver<bool>) -> anyh
         None => None,
     };
 
+    let vitals = vitals(config).await?;
     let maintenance: Option<JoinHandle<_>> = worker.maintenance.then(|| {
         let maintenance = Maintenance::new(queue.clone(), MaintenanceConfig::default());
         tokio::spawn(maintenance.run(shutdown.clone()))
@@ -102,6 +112,7 @@ pub async fn run_until(config: &Config, shutdown: watch::Receiver<bool>) -> anyh
             batch_size: 1,
             poll_interval: POLL,
             tenant_limit: None,
+            vitals,
             ..PullConfig::default()
         },
     )
@@ -130,6 +141,35 @@ pub async fn run_until(config: &Config, shutdown: watch::Receiver<bool>) -> anyh
     stopped?;
     tracing::info!("worker stopped");
     Ok(())
+}
+
+/// stampeded's vitals for `[worker.vitals]`, watching the geocoder's `data_dir` when there
+/// is one. The directory is created first (made absolute against the working directory) so
+/// the probe follows it to the filesystem the downloads land on, a symlink or mount point
+/// included, rather than to an ancestor's.
+async fn vitals(config: &Config) -> anyhow::Result<Option<VitalsConfig>> {
+    let Some(settings) = &config.worker.vitals else { return Ok(None) };
+    let data_dir: Option<PathBuf> = match &config.geocoder {
+        Some(geocoder) => {
+            let dir =
+                std::path::absolute(geocoder.data_dir()).context("resolving geocoder.data_dir")?;
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .with_context(|| format!("creating geocoder.data_dir {}", dir.display()))?;
+            Some(dir)
+        }
+        None => None,
+    };
+    let vitals = settings.to_stampeded(data_dir.as_deref());
+    tracing::info!(
+        data_dir = data_dir.as_ref().map(|d| d.display().to_string()),
+        min_free = %settings.min_free,
+        resume_free = settings.resume_free.map(|r| r.to_string()),
+        thermal_pressure = settings.thermal_pressure,
+        headroom_secs = settings.headroom_secs,
+        "host vitals watched: claiming pauses while short"
+    );
+    Ok(Some(vitals))
 }
 
 /// The stampeded pool, schema and queue partition.
@@ -207,6 +247,7 @@ async fn run_job(
                 pool,
                 timeout: Duration::from_secs(config.worker.geocoder_sync.job_timeout_secs),
                 grace: Duration::from_secs(config.worker.shutdown_grace_secs),
+                reserve: config.worker.download_reserve(),
             };
             job.run(lease, shutdown).await
         }
@@ -231,6 +272,7 @@ struct GeocoderJob<'a> {
     pool: &'a Pool,
     timeout: Duration,
     grace: Duration,
+    reserve: stampeded::FreeSpace,
 }
 
 impl GeocoderJob<'_> {
@@ -244,7 +286,7 @@ impl GeocoderJob<'_> {
         let countries = self.geocoder.countries.join(",");
         tracing::info!(%job_id, attempt, max_attempts, countries, "geocoder sync started");
         let started = Instant::now();
-        let sync = geocoder::sync(self.geocoder, self.functions, self.pool);
+        let sync = geocoder::sync(self.geocoder, self.functions, self.pool, self.reserve);
         let outcome =
             finish_unless_stopped(tokio::time::timeout(self.timeout, sync), shutdown, self.grace)
                 .await;
@@ -258,6 +300,11 @@ impl GeocoderJob<'_> {
             Some(Ok(Err(error @ GeocoderError::Busy(_)))) => {
                 tracing::warn!(%job_id, countries, error = %error, "geocoder sync deferred");
                 lease.fail(&error.to_string(), Some(BUSY_RETRY)).await
+            }
+            Some(Ok(Err(error @ GeocoderError::NoRoom { .. }))) => {
+                let retry_secs = NO_ROOM_RETRY.as_secs();
+                tracing::warn!(%job_id, countries, retry_secs, error = %error, "geocoder sync deferred");
+                lease.fail(&error.to_string(), Some(NO_ROOM_RETRY)).await
             }
             Some(Ok(Err(error))) => {
                 let error = crate::errors::chain(&error);

@@ -104,3 +104,14 @@ schemas = ["api"]
 # expire_seconds = 28800    # 8 h; must exceed job_timeout_secs
 # max_attempts = 3
 # max_interruptions = 1     # worker deaths tolerated per run
+# Host vitals (optional): the worker stops claiming jobs while the filesystem under
+# geocoder.data_dir is short of space, and claims again once headroom has held for
+# headroom_secs. A running sync is never stopped. Without this section nothing is watched,
+# and a download must still leave 1 GiB free.
+# [worker.vitals]
+# min_free = "2GiB"         # bytes, "2GiB", "500 MB" or "10%"; also the space every
+#                           # download (worker or `geocoder sync`) must leave free
+# resume_free = "4GiB"      # claim again only above this; unset = above min_free
+# thermal_pressure = false  # pause on OS thermal pressure (macOS, FreeBSD; Linux never reports)
+# headroom_secs = 120       # headroom must hold this long, without a gap, before resuming
+# probe_interval_secs = 15
