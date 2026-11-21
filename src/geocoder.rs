@@ -128,6 +128,7 @@ async fn sync_locked(
         .execute(&mut *client)
         .await?;
     store::prepare(client, &config.schema, &ext).await?;
+    store::notify_reload(client).await?;
 
     for (country, rows) in store::prune(client, &config.schema, &config.countries).await? {
         tracing::info!(country, rows, "country removed from the config: rows deleted");

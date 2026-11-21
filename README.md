@@ -144,7 +144,8 @@ and row count. Luxembourg (a 48 MB extract) loads about 55,000 addresses in a fe
 seconds once downloaded.
 
 The sync (re)installs two [query functions](#query-functions) in the schema, both
-`"public": true`:
+`"public": true`, then sends `NOTIFY planisphere_reload` so a running `serve` picks them up
+without a restart:
 
 | Function | Parameters | Returns |
 |---|---|---|

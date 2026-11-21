@@ -240,6 +240,20 @@ pub async fn replace(
     Ok((rows, row.try_get(0)?))
 }
 
+/// Tell a running `planisphere serve` to reload its catalog, so the functions just
+/// installed are served without a restart (`LISTEN planisphere_reload`, see `reload.rs`).
+pub async fn notify_reload(client: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(crate::reload::CHANNEL)
+        .bind(RELOAD_REASON)
+        .execute(client)
+        .await
+        .map(drop)
+}
+
+/// The payload: `serve` logs it as the reload's reason.
+pub const RELOAD_REASON: &str = "geocoder functions installed";
+
 /// Refresh planner statistics after a load.
 pub async fn analyze(client: &mut PgConnection, schema: &str) -> Result<(), sqlx::Error> {
     let s = sql::quote(schema);

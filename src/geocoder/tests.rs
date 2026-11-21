@@ -1,9 +1,12 @@
-//! Live tests for the geocoder's SQL: the narrowing passes of `address_search` and the
-//! `streets` table. They need a Postgres 18 with `PostGIS` and
+//! Live tests for the geocoder's SQL: the narrowing passes of `address_search`, the
+//! `streets` table and the reload notification. They need a Postgres 18 with `PostGIS` and
 //! `pg_trgm` in `$PLANISPHERE_TEST_DATABASE_URL`:
 //! `cargo nextest run --run-ignored all geocoder::tests`.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use sqlx::postgres::PgListener;
 
 use super::*;
 use crate::config::Config;
@@ -201,5 +204,21 @@ async fn streets_follow_loads_and_are_backfilled() {
             .await
             .expect("count");
     assert_eq!(left, 0, "pruned with the country");
+    f.drop_schema().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS and pg_trgm in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn installing_the_functions_tells_serve_to_reload() {
+    let url = std::env::var(LIVE).unwrap_or_else(|_| panic!("set {LIVE}"));
+    let mut listener = PgListener::connect(&url).await.expect("listener");
+    listener.listen(crate::reload::CHANNEL).await.expect("listen");
+    let f = Fixture::new().await;
+    let note = tokio::time::timeout(Duration::from_secs(10), listener.recv())
+        .await
+        .expect("a notification within 10 s")
+        .expect("notification");
+    assert_eq!(note.channel(), crate::reload::CHANNEL);
+    assert_eq!(note.payload(), store::RELOAD_REASON);
     f.drop_schema().await;
 }
