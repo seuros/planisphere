@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.9](https://github.com/seuros/planisphere/compare/planisphere-v0.1.8...planisphere-v0.1.9) (2026-11-22)
+
+
+### Bug Fixes
+
+* **geocoder:** retry source-side transient errors hourly instead of burning attempts ([acf6bd5](https://github.com/seuros/planisphere/commit/acf6bd5663851be1f8aa92bf3b6122cd6afb0405))
+
 ## [0.1.8](https://github.com/seuros/planisphere/compare/planisphere-v0.1.7...planisphere-v0.1.8) (2026-11-21)
 
 
