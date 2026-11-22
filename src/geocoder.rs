@@ -62,6 +62,76 @@ pub enum GeocoderError {
         shortages.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
     )]
     NoRoom { shortages: Vec<space::Shortage>, total: usize },
+    /// Every country that did not sync failed on the source side in a way that passes:
+    /// Geofabrik had not published the file yet (`-latest` redirects to a dated file that
+    /// 404s until it is), or it was overloaded, down or unreachable. Worth retrying later.
+    #[error(
+        "Geofabrik has not published the extract yet or is temporarily unavailable \
+         ({} of {total} countries); try again later: {}",
+        sources.len(),
+        sources.join("; ")
+    )]
+    SourceUnavailable {
+        /// `<country or "index">: <error>`, one per country (or the index) that failed.
+        sources: Vec<String>,
+        total: usize,
+    },
+}
+
+/// Why one country did not sync.
+#[derive(Debug)]
+pub enum Setback {
+    /// Its download would have left less than the reserve free.
+    NoRoom(space::Shortage),
+    /// The source may serve it later: `<country>: <error>`.
+    SourceUnavailable(String),
+    /// Anything else: a real failure.
+    Failed,
+}
+
+impl Setback {
+    /// Classify `error`, the reason `country` did not sync.
+    pub fn of(country: &str, error: GeocoderError) -> Self {
+        match error {
+            GeocoderError::Download(download::DownloadError::NoRoom(shortage)) => {
+                Self::NoRoom(shortage)
+            }
+            GeocoderError::Download(error) if error.is_transient() => {
+                Self::SourceUnavailable(format!("{country}: {}", crate::errors::chain(&error)))
+            }
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// The run's outcome once every country has been tried. Any real failure fails the run;
+/// with none, setbacks that pass defer it: [`GeocoderError::NoRoom`] when disk space is
+/// all that is missing, else [`GeocoderError::SourceUnavailable`] (a country short of space
+/// is then retried with the rest, and was logged).
+pub fn verdict(
+    loaded: Vec<Loaded>,
+    setbacks: Vec<Setback>,
+    total: usize,
+) -> Result<Vec<Loaded>, GeocoderError> {
+    if setbacks.is_empty() {
+        return Ok(loaded);
+    }
+    if setbacks.iter().any(|s| matches!(s, Setback::Failed)) {
+        return Err(GeocoderError::Failed { failed: setbacks.len(), total });
+    }
+    let mut shortages = Vec::new();
+    let mut sources = Vec::new();
+    for setback in setbacks {
+        match setback {
+            Setback::NoRoom(shortage) => shortages.push(shortage),
+            Setback::SourceUnavailable(source) => sources.push(source),
+            Setback::Failed => {}
+        }
+    }
+    if sources.is_empty() {
+        return Err(GeocoderError::NoRoom { shortages, total });
+    }
+    Err(GeocoderError::SourceUnavailable { sources, total })
 }
 
 /// One country's completed load.
@@ -152,10 +222,18 @@ async fn sync_locked(
         return Ok(Vec::new());
     }
 
-    let index = download::get_small(&config.index_url).await.map_err(GeocoderError::Index)?;
+    let total = config.countries.len();
+    let index = match download::get_small(&config.index_url).await {
+        Ok(index) => index,
+        Err(error) if error.is_transient() => {
+            let source = format!("index: {}", crate::errors::chain(&error));
+            return Err(GeocoderError::SourceUnavailable { sources: vec![source], total });
+        }
+        Err(error) => return Err(GeocoderError::Index(error)),
+    };
     let data_dir = config.data_dir();
     let mut loaded = Vec::new();
-    let mut shortages = Vec::new();
+    let mut setbacks = Vec::new();
     for country in &config.countries {
         match sync_country(client, config, &index, &data_dir, country, reserve).await {
             Ok(done) => {
@@ -171,27 +249,31 @@ async fn sync_locked(
                 );
                 loaded.push(done);
             }
-            Err(GeocoderError::Download(download::DownloadError::NoRoom(shortage))) => {
-                tracing::warn!(country, error = %shortage, "country deferred: not enough disk space");
-                shortages.push(shortage);
-            }
             Err(error) => {
-                tracing::error!(
-                    country,
-                    error = crate::errors::chain(&error),
-                    "country failed to sync"
-                );
+                let shown = crate::errors::chain(&error);
+                let setback = Setback::of(country, error);
+                match &setback {
+                    Setback::NoRoom(_) => {
+                        tracing::warn!(
+                            country,
+                            error = shown,
+                            "country deferred: not enough disk space"
+                        );
+                    }
+                    Setback::SourceUnavailable(_) => tracing::warn!(
+                        country,
+                        error = shown,
+                        "country deferred: extract not published yet or source unavailable"
+                    ),
+                    Setback::Failed => {
+                        tracing::error!(country, error = shown, "country failed to sync");
+                    }
+                }
+                setbacks.push(setback);
             }
         }
     }
-    let (failed, total) = (config.countries.len() - loaded.len(), config.countries.len());
-    if failed > 0 && failed == shortages.len() {
-        return Err(GeocoderError::NoRoom { shortages, total });
-    }
-    if failed > 0 {
-        return Err(GeocoderError::Failed { failed, total });
-    }
-    Ok(loaded)
+    verdict(loaded, setbacks, total)
 }
 
 async fn sync_country(

@@ -80,3 +80,61 @@ fn redirects_resolve_and_never_downgrade() {
         Some("http://127.0.0.1:9/b")
     );
 }
+
+fn status(code: u16, redirected: bool) -> FetchError {
+    FetchError::Status {
+        url: "https://download.example/x.osm.pbf".into(),
+        status: StatusCode::from_u16(code).expect("status"),
+        redirected,
+    }
+}
+
+#[test]
+fn transient_statuses() {
+    for code in [408, 429, 500, 502, 503, 504, 599] {
+        assert!(status(code, false).is_transient(), "{code}");
+        assert!(status(code, true).is_transient(), "{code} after a redirect");
+    }
+    for code in [400, 401, 403, 404, 405, 410, 451] {
+        assert!(!status(code, false).is_transient(), "{code}");
+    }
+    assert!(status(404, true).is_transient(), "a redirect to a file not there yet");
+    assert!(!status(410, true).is_transient(), "gone is gone");
+    assert!(status(404, false).is_not_found() && status(404, true).is_not_found());
+    assert!(!status(503, false).is_not_found());
+}
+
+#[test]
+fn transient_failures_other_than_statuses() {
+    let url = String::from("https://download.example/x");
+    assert!(FetchError::Timeout { url: url.clone(), secs: 120 }.is_transient(), "a stall");
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    assert!(FetchError::Request { url: url.clone(), source: reset.into() }.is_transient());
+    // Wrapped, as a client stack reports it.
+    let wrapped =
+        DnsError { host: "download.example".into(), source: std::io::Error::other("no such host") };
+    assert!(FetchError::Request { url: url.clone(), source: wrapped.into() }.is_transient());
+    let other = std::io::Error::from(std::io::ErrorKind::InvalidData);
+    assert!(!FetchError::Request { url: url.clone(), source: other.into() }.is_transient());
+    assert!(!FetchError::Scheme(url.clone()).is_transient());
+    assert!(!FetchError::Redirects { url: url.clone() }.is_transient());
+    assert!(!FetchError::BadRedirect { url }.is_transient());
+    let io = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(!FetchError::Io { path: "/data/x".into(), source: io }.is_transient(), "local");
+}
+
+#[tokio::test]
+async fn a_refused_connection_is_transient() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let error = get(&format!("http://127.0.0.1:{port}/x"), SECOND).await.unwrap_err();
+    assert!(error.is_transient(), "{error:?}");
+}
+
+#[tokio::test]
+async fn an_unresolvable_name_is_transient() {
+    // `.invalid` never resolves (RFC 6761); answered locally, no network needed.
+    let error = get("https://download.invalid/x", Duration::from_secs(10)).await.unwrap_err();
+    assert!(error.is_transient(), "{error:?}");
+}

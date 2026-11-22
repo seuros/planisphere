@@ -42,6 +42,20 @@ const STOP_DRAIN: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_mins(15);
 /// A download refused for disk space: try again after this; space rarely frees itself fast.
 const NO_ROOM_RETRY: Duration = Duration::from_hours(1);
+/// Geofabrik had not published the extract yet, or was unavailable: try again after this.
+/// `-latest` can redirect to a dated file that 404s for hours.
+const SOURCE_RETRY: Duration = Duration::from_hours(1);
+
+/// How long a sync that ended in `error` waits before its retry, when the error passes on
+/// its own; `None` for a real failure, retried on stampeded's backoff.
+pub const fn deferral(error: &GeocoderError) -> Option<Duration> {
+    match error {
+        GeocoderError::Busy(_) => Some(BUSY_RETRY),
+        GeocoderError::NoRoom { .. } => Some(NO_ROOM_RETRY),
+        GeocoderError::SourceUnavailable { .. } => Some(SOURCE_RETRY),
+        _ => None,
+    }
+}
 
 /// The geocoder sync's schedule key; schedule keys are unique across owners.
 pub fn geocoder_schedule_key(owner: &str) -> String {
@@ -297,14 +311,10 @@ impl GeocoderJob<'_> {
                 tracing::info!(%job_id, countries, rows, secs, "geocoder sync done");
                 lease.complete().await
             }
-            Some(Ok(Err(error @ GeocoderError::Busy(_)))) => {
-                tracing::warn!(%job_id, countries, error = %error, "geocoder sync deferred");
-                lease.fail(&error.to_string(), Some(BUSY_RETRY)).await
-            }
-            Some(Ok(Err(error @ GeocoderError::NoRoom { .. }))) => {
-                let retry_secs = NO_ROOM_RETRY.as_secs();
+            Some(Ok(Err(error))) if let Some(retry) = deferral(&error) => {
+                let retry_secs = retry.as_secs();
                 tracing::warn!(%job_id, countries, retry_secs, error = %error, "geocoder sync deferred");
-                lease.fail(&error.to_string(), Some(NO_ROOM_RETRY)).await
+                lease.fail(&error.to_string(), Some(retry)).await
             }
             Some(Ok(Err(error))) => {
                 let error = crate::errors::chain(&error);

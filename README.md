@@ -203,6 +203,17 @@ error. Then it claims jobs from `worker.queue` one at a time and runs the sync i
   (about 4.5 GB).
 - A sync already running on the schema (a manual `geocoder sync`) holds its lock; the job
   then waits 15 minutes and tries again. Two syncs never run at once.
+- Geofabrik can redirect `-latest` to a dated file that is not published yet, and that
+  file answers 404 for hours (a morning release seen published at 09:41 UTC). Schedule the
+  sync after Geofabrik publishes, around midday UTC (`cron = "30 12 * * *"`). Source errors
+  that pass are retried hourly instead of burning the attempts on quick backoff: a 404 on
+  the extract or its `.md5` (their URLs come from Geofabrik's index), HTTP 408, 429 and
+  5xx, a stalled or timed-out transfer, a refused or reset connection, a name that does
+  not resolve. When every country that failed failed that way (or for disk space), the job
+  waits 1 hour and tries again; `geocoder sync` exits non-zero with "Geofabrik has not
+  published the extract yet or is temporarily unavailable ... try again later". A country
+  the index cannot resolve, an ambiguous extract, a checksum that still mismatches after a
+  completed download, an unreadable PBF and database errors are real failures.
 - On SIGTERM or SIGINT a running sync gets `shutdown_grace_secs` (20) to finish. After
   that it is stopped (the country being loaded rolls back, finished countries stay) and the
   job goes back to the queue with its attempt refunded.

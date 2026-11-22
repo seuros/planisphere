@@ -231,3 +231,108 @@ async fn installing_the_functions_tells_serve_to_reload() {
     assert_eq!(found.channel(), crate::reload::CHANNEL);
     f.drop_schema().await;
 }
+
+// ---- the run's verdict: no database needed ----
+
+fn loaded(country: &str) -> Loaded {
+    Loaded {
+        country: country.to_owned(),
+        region: country.to_ascii_lowercase(),
+        source_date: None,
+        rows: 1,
+        downloaded: true,
+        nodes: 1,
+        elapsed: Duration::ZERO,
+    }
+}
+
+fn short() -> Setback {
+    Setback::NoRoom(space::Shortage {
+        dir: "/data/geocoder".into(),
+        expected: 5 << 30,
+        available: 4 << 30,
+        total: 29 << 30,
+        reserve: FreeSpace::Bytes(2 << 30),
+    })
+}
+
+fn not_found(country: &str) -> GeocoderError {
+    GeocoderError::Download(download::DownloadError::Fetch(FetchError::Status {
+        url: format!("https://download.example/{country}-261121.osm.pbf"),
+        status: rama::http::StatusCode::NOT_FOUND,
+        redirected: true,
+    }))
+}
+
+#[test]
+fn country_errors_are_classified() {
+    assert!(matches!(Setback::of("FR", not_found("fr")), Setback::SourceUnavailable(s)
+        if s.starts_with("FR: ") && s.contains("fr-261121.osm.pbf: HTTP 404")));
+    let stalled = GeocoderError::Download(download::DownloadError::Fetch(FetchError::Timeout {
+        url: "https://download.example/fr.osm.pbf".into(),
+        secs: 120,
+    }));
+    assert!(matches!(Setback::of("FR", stalled), Setback::SourceUnavailable(_)));
+    let mismatch = GeocoderError::Download(download::DownloadError::Mismatch {
+        url: "u".into(),
+        expected: "a".into(),
+        actual: "b".into(),
+    });
+    assert!(matches!(Setback::of("FR", mismatch), Setback::Failed));
+    let unknown = GeocoderError::Resolve(index::IndexError::NotFound("XX".into()));
+    assert!(matches!(Setback::of("XX", unknown), Setback::Failed));
+    let ambiguous = GeocoderError::Resolve(index::IndexError::Ambiguous {
+        country: "PF".into(),
+        candidates: vec!["a".into(), "b".into()],
+    });
+    assert!(matches!(Setback::of("PF", ambiguous), Setback::Failed));
+    assert!(matches!(Setback::of("FR", GeocoderError::NoPostgis), Setback::Failed));
+    let room = GeocoderError::Download(download::DownloadError::NoRoom(match short() {
+        Setback::NoRoom(shortage) => shortage,
+        _ => unreachable!(),
+    }));
+    assert!(matches!(Setback::of("FR", room), Setback::NoRoom(_)));
+}
+
+#[test]
+fn a_run_without_setbacks_succeeds() {
+    let done = verdict(vec![loaded("LU")], Vec::new(), 1).expect("ok");
+    assert_eq!(done.len(), 1);
+}
+
+#[test]
+fn a_run_where_every_failure_is_transient_is_deferred() {
+    let setbacks = vec![Setback::of("FR", not_found("fr"))];
+    let error = verdict(vec![loaded("LU")], setbacks, 2).unwrap_err();
+    let GeocoderError::SourceUnavailable { sources, total } = &error else { panic!("{error}") };
+    assert_eq!((sources.len(), *total), (1, 2));
+    let message = error.to_string();
+    assert!(
+        message.contains("not published the extract yet") && message.contains("try again later")
+    );
+    assert!(message.contains("(1 of 2 countries)") && message.contains("FR: "), "{message}");
+
+    // Short of disk space beside it: still deferred, not failed.
+    let setbacks = vec![Setback::of("FR", not_found("fr")), short()];
+    assert!(matches!(
+        verdict(Vec::new(), setbacks, 2),
+        Err(GeocoderError::SourceUnavailable { .. })
+    ));
+}
+
+#[test]
+fn a_run_with_any_real_failure_fails() {
+    let setbacks = vec![Setback::of("FR", not_found("fr")), Setback::Failed];
+    let error = verdict(vec![loaded("LU")], setbacks, 3).unwrap_err();
+    assert!(matches!(error, GeocoderError::Failed { failed: 2, total: 3 }), "{error}");
+    let setbacks = vec![short(), Setback::Failed];
+    assert!(matches!(verdict(Vec::new(), setbacks, 2), Err(GeocoderError::Failed { .. })));
+}
+
+#[test]
+fn a_run_short_only_of_space_is_no_room() {
+    let error = verdict(Vec::new(), vec![short(), short()], 2).unwrap_err();
+    assert!(
+        matches!(error, GeocoderError::NoRoom { ref shortages, total: 2 } if shortages.len() == 2)
+    );
+}

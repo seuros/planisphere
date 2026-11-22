@@ -244,11 +244,84 @@ async fn an_extract_already_on_disk_needs_no_room() {
 #[tokio::test]
 async fn a_missing_size_still_checks_the_reserve() {
     let server = Server::start().await;
+    server.route("/x.osm.pbf", 405, "", b"");
     server.route("/x.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
     let dir = tempfile::TempDir::new().unwrap();
     let dest = dir.path().join("x.osm.pbf");
-    // HEAD answers 404: the size is unknown, counted as zero, and the reserve still applies.
+    // HEAD is refused: the size is unknown, counted as zero, and the reserve still applies.
     let error = fetch_verified(&server.url("/x.osm.pbf"), &dest, NO_ROOM).await.unwrap_err();
     let DownloadError::NoRoom(shortage) = error else { panic!("not NoRoom: {error}") };
     assert_eq!(shortage.expected, 0);
+}
+
+#[tokio::test]
+async fn latest_redirecting_to_an_unpublished_dated_file_downloads_nothing() {
+    let server = Server::start().await;
+    // As Geofabrik does for hours each morning: the checksum is there, `-latest` already
+    // points at today's file, and today's file 404s until it is published.
+    server.route("/fr-latest.osm.pbf", 307, "location: /fr-261121.osm.pbf\r\n", b"");
+    server.route("/fr-latest.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
+    let dir = tempfile::TempDir::new().unwrap();
+    let dest = dir.path().join("fr.osm.pbf");
+    let error = fetch_verified(&server.url("/fr-latest.osm.pbf"), &dest, ROOM).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            DownloadError::Fetch(FetchError::Status { status, redirected: true, url })
+                if status.as_u16() == 404 && url.ends_with("/fr-261121.osm.pbf")
+        ),
+        "{error:?}"
+    );
+    assert!(error.is_transient(), "{error}");
+    assert_eq!(server.count("head", "/fr-latest.osm.pbf"), 1);
+    assert_eq!(server.count("head", "/fr-261121.osm.pbf"), 1);
+    assert_eq!(server.hits("/fr-latest.osm.pbf"), 0, "no download after a HEAD 404");
+    assert_eq!(server.hits("/fr-261121.osm.pbf"), 0, "no download after a HEAD 404");
+    assert!(!dest.exists() && !dest.with_extension("pbf.part").exists());
+}
+
+#[tokio::test]
+async fn a_checksum_redirecting_to_an_unpublished_file_is_transient() {
+    let server = Server::start().await;
+    server.route("/fr-latest.osm.pbf.md5", 307, "location: /fr-261121.osm.pbf.md5\r\n", b"");
+    let dir = tempfile::TempDir::new().unwrap();
+    let error = fetch_verified(&server.url("/fr-latest.osm.pbf"), &dir.path().join("fr"), ROOM)
+        .await
+        .unwrap_err();
+    assert!(error.is_transient(), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_source_that_is_down_is_transient_and_downloads_nothing() {
+    let server = Server::start().await;
+    server.route("/x.osm.pbf", 503, "", b"busy");
+    server.route("/x.osm.pbf.md5", 200, "", md5_of(PBF).as_bytes());
+    let dir = tempfile::TempDir::new().unwrap();
+    let error =
+        fetch_verified(&server.url("/x.osm.pbf"), &dir.path().join("x"), ROOM).await.unwrap_err();
+    assert!(error.is_transient(), "{error:?}");
+    assert_eq!(server.hits("/x.osm.pbf"), 0);
+}
+
+#[test]
+fn transient_download_errors() {
+    let status = |code: u16, redirected: bool| {
+        DownloadError::Fetch(FetchError::Status {
+            url: "https://download.example/x.osm.pbf".into(),
+            status: rama::http::StatusCode::from_u16(code).unwrap(),
+            redirected,
+        })
+    };
+    // The URLs come from Geofabrik's index: a 404 is a file not published yet.
+    assert!(status(404, false).is_transient() && status(404, true).is_transient());
+    assert!(status(503, false).is_transient() && status(429, false).is_transient());
+    assert!(!status(403, false).is_transient() && !status(410, true).is_transient());
+    let timeout = FetchError::Timeout { url: "https://download.example/x".into(), secs: 120 };
+    assert!(DownloadError::Fetch(timeout).is_transient(), "a stalled download");
+    let mismatch =
+        DownloadError::Mismatch { url: "u".into(), expected: "a".into(), actual: "b".into() };
+    assert!(!mismatch.is_transient(), "a completed download that does not verify");
+    assert!(!DownloadError::BadChecksumFile("u".into()).is_transient());
+    let io = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(!DownloadError::Io { path: "/data/x".into(), source: io }.is_transient());
 }

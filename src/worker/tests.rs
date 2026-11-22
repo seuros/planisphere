@@ -113,6 +113,18 @@ async fn work_runs_on_when_nobody_can_signal() {
     assert_eq!(finish_unless_stopped(work, &mut stopped, Duration::ZERO).await, Some(1));
 }
 
+#[test]
+fn passing_failures_are_deferred_and_real_ones_are_not() {
+    let unavailable =
+        GeocoderError::SourceUnavailable { sources: vec!["FR: 404".into()], total: 1 };
+    assert_eq!(deferral(&unavailable), Some(Duration::from_hours(1)));
+    let no_room = GeocoderError::NoRoom { shortages: Vec::new(), total: 1 };
+    assert_eq!(deferral(&no_room), Some(Duration::from_hours(1)));
+    assert_eq!(deferral(&GeocoderError::Busy("s".into())), Some(Duration::from_mins(15)));
+    assert_eq!(deferral(&GeocoderError::Failed { failed: 1, total: 1 }), None);
+    assert_eq!(deferral(&GeocoderError::NoPostgis), None);
+}
+
 // ---- live: a real Postgres 18 with PostGIS ----
 
 const LIVE: &str = "PLANISPHERE_TEST_DATABASE_URL";
@@ -248,6 +260,12 @@ async fn a_finished_sync_releases_its_schema_lock() {
 
 /// Serves a one-country Geofabrik index, the test extract and its checksum on loopback.
 async fn geofabrik() -> String {
+    serve_geofabrik(true).await
+}
+
+/// [`geofabrik`], or with `published` false the morning before a release: the extract
+/// 307-redirects to a dated file that 404s.
+async fn serve_geofabrik(published: bool) -> String {
     const PBF: &[u8] = include_bytes!("../geocoder/testdata/addresses.osm.pbf");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
@@ -261,10 +279,15 @@ async fn geofabrik() -> String {
         write!(md5, "{byte:02x}").expect("hex");
     }
     md5.push_str("  lu.osm.pbf\n");
+    let extract = if published {
+        (200, String::new(), PBF.to_vec())
+    } else {
+        (307, "location: /lu-261121.osm.pbf\r\n".to_owned(), Vec::new())
+    };
     let routes = [
-        ("/index.json", index.to_string().into_bytes()),
-        ("/lu.osm.pbf", PBF.to_vec()),
-        ("/lu.osm.pbf.md5", md5.into_bytes()),
+        ("/index.json", (200, String::new(), index.to_string().into_bytes())),
+        ("/lu.osm.pbf", extract),
+        ("/lu.osm.pbf.md5", (200, String::new(), md5.into_bytes())),
     ];
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
@@ -278,12 +301,14 @@ async fn geofabrik() -> String {
             }
             let text = String::from_utf8_lossy(&request).into_owned();
             let path = text.split_whitespace().nth(1).unwrap_or("/");
-            let (status, body) = routes
+            let (status, headers, body) = routes
                 .iter()
                 .find(|(route, _)| *route == path)
-                .map_or((404, b"missing".as_slice()), |(_, body)| (200, body.as_slice()));
+                .map_or((404, "", b"missing".as_slice()), |(_, (status, headers, body))| {
+                    (*status, headers.as_str(), body.as_slice())
+                });
             let head = format!(
-                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 {status} X\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes()).await;
@@ -474,6 +499,77 @@ async fn a_sync_without_room_for_the_extract_downloads_nothing() {
     let other = sqlx::PgPool::connect(&url).await.expect("cleanup session");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
         .execute(&other)
+        .await
+        .expect("cleanup schema");
+}
+
+#[tokio::test]
+#[ignore = "needs a Postgres 18 with PostGIS in $PLANISPHERE_TEST_DATABASE_URL"]
+async fn an_extract_not_published_yet_defers_the_job_by_an_hour() {
+    let url = live_url();
+    let base = serve_geofabrik(false).await;
+    let data = tempfile::TempDir::new().expect("data dir");
+    let schema = unique("planisphere_geocoder_test");
+    let owner = unique("planisphere_test");
+    let queue_name = unique("planisphere_test");
+    let config = Config::parse(&format!(
+        "listen = \"127.0.0.1:1\"\n[database]\nurl = \"{url}\"\n\
+         [functions]\nschemas = [\"{schema}\"]\n\
+         [geocoder]\ncountries = [\"LU\"]\nschema = \"{schema}\"\ndata_dir = \"{}\"\n\
+         index_url = \"{base}/index.json\"\n\
+         [worker]\nqueue = \"{queue_name}\"\nowner = \"{owner}\"\nshutdown_grace_secs = 5\n",
+        data.path().display()
+    ))
+    .expect("config");
+
+    let queue = jobs_queue(&url).await;
+    queue.create_queue(&queue_name).await.expect("queue partition");
+    let job = queue
+        .enqueue(stampeded::NewJob::new(&queue_name, GEOCODER_SYNC_TASK))
+        .await
+        .expect("enqueue")
+        .expect("not deduplicated");
+
+    let (stop, stopped) = watch::channel(false);
+    let worker = tokio::spawn({
+        let config = std::sync::Arc::new(config);
+        async move { run_until(&config, stopped).await }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (state, attempt, delay_secs, error) = loop {
+        let row: (String, i16, f64, Option<String>) = sqlx::query_as(
+            "SELECT state::text, attempt, \
+                    extract(epoch FROM scheduled_at - now())::float8, last_error \
+               FROM stampeded_jobs WHERE id = $1",
+        )
+        .bind(job)
+        .fetch_one(queue.pool())
+        .await
+        .expect("job row");
+        if row.0 != "available" && row.0 != "claimed" && row.0 != "executing" {
+            break row;
+        }
+        assert!(!worker.is_finished(), "the worker stopped: {:?}", worker.await);
+        assert!(Instant::now() < deadline, "the job never finished its attempt: {row:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!((state.as_str(), attempt), ("retryable", 1), "{error:?}");
+    assert!((3_500.0..=3_600.0).contains(&delay_secs), "retried in an hour, not {delay_secs}s");
+    let error = error.expect("last_error");
+    assert!(error.contains("try again later") && error.contains("lu-261121.osm.pbf"), "{error}");
+    assert_eq!(std::fs::read_dir(data.path()).expect("data dir").count(), 0, "nothing downloaded");
+
+    stop.send_replace(true);
+    worker.await.expect("worker task").expect("worker ran");
+    sqlx::query("DELETE FROM stampeded_jobs WHERE id = $1")
+        .bind(job)
+        .execute(queue.pool())
+        .await
+        .expect("cleanup job");
+    queue.sync_schedules(&owner, &[]).await.expect("cleanup schedule");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
+        .execute(queue.pool())
         .await
         .expect("cleanup schema");
 }

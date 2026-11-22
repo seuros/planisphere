@@ -38,7 +38,12 @@ pub enum FetchError {
         source: BoxError,
     },
     #[error("{url}: HTTP {status}")]
-    Status { url: String, status: StatusCode },
+    Status {
+        url: String,
+        status: StatusCode,
+        /// `url` is a redirect's target, not the URL asked for.
+        redirected: bool,
+    },
     #[error("{url}: no answer within {secs}s")]
     Timeout { url: String, secs: u64 },
     #[error("{url}: more than {MAX_REDIRECTS} redirects")]
@@ -51,6 +56,72 @@ pub enum FetchError {
         #[source]
         source: std::io::Error,
     },
+}
+
+impl FetchError {
+    /// Whether the same request may well succeed later: the server is overloaded, down or
+    /// restarting (408, 429, 5xx), it redirected to a file not there yet (404 on a
+    /// redirect target), the answer stalled, the connection was refused or reset, or the
+    /// name did not resolve. A refused scheme, a redirect loop, a 404 on the URL asked for,
+    /// other 4xx and local write errors are not.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Status { status, redirected, .. } => {
+                matches!(status.as_u16(), 408 | 429 | 500..=599)
+                    || (*redirected && *status == StatusCode::NOT_FOUND)
+            }
+            Self::Timeout { .. } => true,
+            Self::Request { source, .. } => connection_failure(source.as_ref()),
+            Self::Scheme(_)
+            | Self::Redirects { .. }
+            | Self::BadRedirect { .. }
+            | Self::Io { .. } => false,
+        }
+    }
+
+    /// A 404, whether on the URL asked for or on a redirect's target.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Status { status: StatusCode::NOT_FOUND, .. })
+    }
+}
+
+/// A name the system resolver could not resolve; marks the error for [`connection_failure`].
+#[derive(Debug, thiserror::Error)]
+#[error("resolving {host}: {source}")]
+pub struct DnsError {
+    host: String,
+    #[source]
+    source: std::io::Error,
+}
+
+/// A failure to resolve, reach or keep talking to the server, anywhere in `error`'s chain.
+fn connection_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if error.is::<DnsError>() {
+            return true;
+        }
+        if let Some(io) = error.downcast_ref::<std::io::Error>()
+            && matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::TimedOut
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::NetworkDown
+            )
+        {
+            return true;
+        }
+        next = error.source();
+    }
+    false
 }
 
 /// `GET url` for a JWKS document, returning the body of a 200 response.
@@ -74,7 +145,8 @@ pub async fn request(
 async fn fetch(method: Method, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, FetchError> {
     let response = send(method, url, headers).await?;
     if response.status() != StatusCode::OK {
-        return Err(FetchError::Status { url: url.to_owned(), status: response.status() });
+        let status = response.status();
+        return Err(FetchError::Status { url: url.to_owned(), status, redirected: false });
     }
     collect(url, response.into_body(), MAX_BYTES).await
 }
@@ -130,14 +202,14 @@ async fn follow(
     headers: &[(&str, &str)],
 ) -> Result<Response<Body>, FetchError> {
     let mut url = url.to_owned();
-    for _ in 0..=MAX_REDIRECTS {
+    for hop in 0..=MAX_REDIRECTS {
         let response = send(method.clone(), &url, headers).await?;
         let status = response.status();
         if status == StatusCode::OK {
             return Ok(response);
         }
         if !status.is_redirection() {
-            return Err(FetchError::Status { url, status });
+            return Err(FetchError::Status { url, status, redirected: hop > 0 });
         }
         let location = response.headers().get(header::LOCATION).and_then(|v| v.to_str().ok());
         url = location
@@ -250,7 +322,7 @@ impl AddressCandidates for SystemResolver {
     fn stream<'a>(&'a self, _: &'a Extensions) -> BoxStream<'a, Result<SocketAddr, BoxError>> {
         stream::once(async move {
             tokio::net::lookup_host((self.host.as_str(), self.port)).await.map_or_else(
-                |e| vec![Err(BoxError::from(e))],
+                |source| vec![Err(BoxError::from(DnsError { host: self.host.clone(), source }))],
                 |addrs| addrs.map(Ok).collect::<Vec<_>>(),
             )
         })

@@ -34,6 +34,23 @@ pub enum DownloadError {
     },
 }
 
+impl DownloadError {
+    /// Whether the source may serve the file later: any transient fetch error, and a 404
+    /// on the extract or its `.md5`. Their URLs come from Geofabrik's own index, and
+    /// `-latest` redirects to a dated file for hours before that file is published. A
+    /// checksum that still mismatches after a completed download, a bad checksum file, no
+    /// room and local I/O are not.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Fetch(error) => error.is_transient() || error.is_not_found(),
+            Self::BadChecksumFile(_)
+            | Self::Mismatch { .. }
+            | Self::NoRoom(_)
+            | Self::Io { .. } => false,
+        }
+    }
+}
+
 /// A verified local extract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Local {
@@ -106,7 +123,9 @@ pub async fn fetch_verified(
 
 /// Refuse a download that would leave less than `reserve` free in `dir`. A size the server
 /// does not give counts as zero, and free space that cannot be read lets the download go
-/// ahead (it then fails on a full disk and leaves no partial file); both are logged.
+/// ahead (it then fails on a full disk and leaves no partial file); both are logged. A
+/// `HEAD` that finds no file (404) or a source that is down ends it before any download:
+/// the `GET` would fail the same way.
 async fn ensure_room(
     url: &str,
     dir: &Path,
@@ -121,6 +140,7 @@ async fn ensure_room(
             tracing::warn!(url, "no Content-Length for the extract: checking the reserve alone");
             0
         }
+        Err(error) if error.is_transient() || error.is_not_found() => return Err(error.into()),
         Err(error) => {
             let error = crate::errors::chain(&error);
             tracing::warn!(
