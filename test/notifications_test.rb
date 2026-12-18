@@ -55,6 +55,23 @@ class NotificationsTest < Minitest::Test
     assert_equal 'committed', JSON.parse(next_notification[1])['tenant']
   end
 
+  def test_a_model_repaints_with_its_rgeo_geometry
+    ApplicationRecord.connection.create_table(:depots, force: true) do |t|
+      t.string :tenant
+      t.st_polygon :area, srid: 4326
+    end
+    Depot.reset_column_information
+    Planisphere.config.connection = -> { ApplicationRecord.connection }
+
+    Depot.create!(tenant: 'acme', area: 'SRID=4326;POLYGON((4.3 50.8, 4.5 50.8, 4.5 50.9, 4.3 50.9, 4.3 50.8))')
+
+    change = JSON.parse(next_notification[1])
+    assert_equal %w[depots acme], change.values_at('layer', 'tenant')
+    assert_equal [4.3, 50.8, 4.5, 50.9], change['bbox'].map { _1.round(6) }
+  ensure
+    ApplicationRecord.connection.drop_table(:depots, if_exists: true)
+  end
+
   private
 
   def next_notification

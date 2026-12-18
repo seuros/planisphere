@@ -23,11 +23,11 @@ module Planisphere
       end
 
       # fx dumps the functions into schema.rb, so the app keeps the Ruby schema format.
-      def add_fx
-        gemfile = File.join(destination_root, 'Gemfile')
-        return if File.exist?(gemfile) && File.read(gemfile).match?(/^\s*gem ['"]fx['"]/)
-
-        gem 'fx'
+      # activerecord-postgis gives models PostGIS columns as RGeo geometries, and keeps
+      # PostGIS's own tables out of schema.rb. Both extend the stock postgresql adapter.
+      def add_gems
+        add_gem 'fx', already: /fx/
+        add_gem 'activerecord-postgis', already: /activerecord-postgis(-adapter)?/
       end
 
       def create_migrations
@@ -50,6 +50,13 @@ module Planisphere
       end
 
       private
+
+      def add_gem(name, already:)
+        gemfile = File.join(destination_root, 'Gemfile')
+        return if File.exist?(gemfile) && File.read(gemfile).match?(/^\s*gem ['"]#{already}['"]/)
+
+        gem name
+      end
 
       def install(name)
         @name = name

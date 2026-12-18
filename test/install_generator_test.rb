@@ -36,11 +36,20 @@ class InstallGeneratorTest < Rails::Generators::TestCase
     end
   end
 
-  def test_adds_fx_to_the_gemfile_once
+  def test_adds_fx_and_activerecord_postgis_once
     run_generator
     run_generator
     assert_file 'Gemfile' do |gemfile|
       assert_equal 1, gemfile.scan(/^gem ['"]fx['"]/).size
+      assert_equal 1, gemfile.scan(/^gem ['"]activerecord-postgis['"]/).size
+    end
+  end
+
+  def test_leaves_the_legacy_postgis_adapter_alone
+    File.write(File.join(destination_root, 'Gemfile'), "gem 'activerecord-postgis-adapter'\n")
+    run_generator
+    assert_file 'Gemfile' do |gemfile|
+      refute_match(/^gem ['"]activerecord-postgis['"]/, gemfile)
     end
   end
 

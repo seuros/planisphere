@@ -14,8 +14,10 @@ bin/rails g planisphere:install
 bin/rails db:migrate
 ```
 
-This writes `config/planisphere.toml`, adds [fx](https://github.com/teoljungberg/fx) to
-your Gemfile, and creates three migrations. Each one runs a script from the gem's `sql/`
+This writes `config/planisphere.toml`, adds [fx](https://github.com/teoljungberg/fx) and
+[activerecord-postgis](https://github.com/seuros/activerecord-postgis) to your Gemfile
+(both extend the stock `postgresql` adapter; nothing changes in `database.yml` for them),
+and creates three migrations. Each one runs a script from the gem's `sql/`
 directory, the same script a database gets without Rails:
 
 - **auth**: `planisphere.tenant()` and friends, for row-level security policies.
@@ -36,10 +38,6 @@ schema_search_path: "public,planisphere,tiles"
 
 The reload event trigger stays out of `schema.rb`, so a test database loaded from it doesn't
 reload layers on DDL. Tests don't need that.
-
-On Rails 8.1, `schema.rb` also picks up PostGIS's `spatial_ref_sys` table, and then fails to
-load. [activerecord-postgis](https://github.com/seuros/activerecord-postgis) leaves it out,
-or add `ActiveRecord::SchemaDumper.ignore_tables |= %w[spatial_ref_sys]`.
 
 Run the server next to your app:
 
@@ -84,7 +82,7 @@ When data behind a layer changes, tell the maps showing it:
 ```ruby
 Planisphere.changed(:depots, tenant: depot.account.slug)
 Planisphere.changed(:depots, bbox: [4.3, 50.8, 4.5, 50.9])     # west, south, east, north
-Planisphere.changed(:depots, bbox: depot.geom.envelope)       # an RGeo geometry works too
+Planisphere.changed(:depots, bbox: depot.area.envelope)       # a PostGIS column, as RGeo
 ```
 
 The notification goes out when the transaction commits, and not at all on rollback. A

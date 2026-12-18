@@ -6,6 +6,7 @@ gemspec path: ".."
 
 gem "railties", "~> 8.1.0"
 gem "activerecord", "~> 8.1.0"
+gem "activerecord-postgis", "~> 0.6"
 gem "fx", "~> 0.13"
 gem "jwt", "~> 3.1"
 gem "minitest", "~> 6.0"
