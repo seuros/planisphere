@@ -1,0 +1,5 @@
+# PostgreSQL 18 + PostGIS, superuser: $PLANISPHERE_TEST_DATABASE_URL. Without it the
+# tests that need a database skip.
+test:
+  adapter: postgresql
+  url: <%= ENV['PLANISPHERE_TEST_DATABASE_URL'] %>

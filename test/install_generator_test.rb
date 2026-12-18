@@ -1,17 +1,8 @@
 # frozen_string_literal: true
 
 require 'test_helper'
-require 'rails'
-require 'active_record'
 require 'rails/generators/test_case'
 require 'generators/planisphere/install_generator'
-
-module Shop
-  class Application < Rails::Application
-    config.eager_load = false
-    config.logger = Logger.new(nil)
-  end
-end
 
 class InstallGeneratorTest < Rails::Generators::TestCase
   tests Planisphere::Generators::InstallGenerator
@@ -22,8 +13,8 @@ class InstallGeneratorTest < Rails::Generators::TestCase
     run_generator
 
     assert_file 'config/planisphere.toml' do |toml|
-      assert_includes toml, 'shop_development'
-      assert_includes toml, '# iss = "shop"'
+      assert_includes toml, 'dummy_development'
+      assert_includes toml, '# iss = "dummy"'
     end
     assert_migration 'db/migrate/install_planisphere_auth.rb' do |migration|
       assert_includes migration, "class InstallPlanisphereAuth < ActiveRecord::Migration[#{ActiveRecord::VERSION::MAJOR}."

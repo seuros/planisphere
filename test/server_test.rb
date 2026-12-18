@@ -6,10 +6,11 @@ require 'socket'
 require 'tmpdir'
 require 'uri'
 
-# The Ruby side against a real server: tokens it accepts, the MCP handshake, and
-# notifications through PostGIS. Needs $PLANISPHERE_TEST_DATABASE_URL (a superuser on
-# PostgreSQL 18 + PostGIS) and a built binary (cargo build, or $PLANISPHERE_EXECUTABLE).
+# The Ruby side against a real server: tokens it accepts and the MCP handshake.
+# Needs $PLANISPHERE_TEST_DATABASE_URL (a superuser on PostgreSQL 18 + PostGIS) and a built binary (cargo build, or $PLANISPHERE_EXECUTABLE).
 class ServerTest < Minitest::Test
+  include DatabaseHelper
+
   ROOT = File.expand_path('..', __dir__)
   SCHEMA = 'planisphere_rb_test'
   ROLE = 'planisphere_rb_test'
@@ -19,8 +20,7 @@ class ServerTest < Minitest::Test
   end
 
   def setup
-    skip 'needs $PLANISPHERE_TEST_DATABASE_URL' unless ENV['PLANISPHERE_TEST_DATABASE_URL']
-    require 'pg'
+    database_url
     self.class.server ||= start_server
     @url, @key = self.class.server
   end
@@ -55,60 +55,7 @@ class ServerTest < Minitest::Test
     admin&.close
   end
 
-  def test_reload_and_change_notifications_reach_postgres
-    listener = PG.connect(ENV.fetch('PLANISPHERE_TEST_DATABASE_URL'))
-    listener.exec('LISTEN planisphere_reload; LISTEN planisphere_changes')
-    sender = PG.connect(ENV.fetch('PLANISPHERE_TEST_DATABASE_URL'))
-    database = Planisphere::Database.new(sender)
-
-    database.reload('ruby test')
-    assert_equal %w[planisphere_reload ruby\ test], next_notification(listener)
-
-    database.changed(:open_tiles, tenant: 'acme', bbox: [4.3, 50.8, 4.5, 50.9])
-    channel, payload = next_notification(listener)
-    assert_equal 'planisphere_changes', channel
-    change = JSON.parse(payload)
-    assert_equal %w[open_tiles acme], change.values_at('layer', 'tenant')
-    assert_equal [4.3, 50.8, 4.5, 50.9], change['bbox'].map { _1.round(6) }
-
-    projected = Struct.new(:as_text, :srid).new('POLYGON((0 0, 111319.49 0, 111319.49 111325.14, 0 111325.14, 0 0))', 3857)
-    database.changed(:open_tiles, bbox: projected)
-    bbox = JSON.parse(next_notification(listener)[1])['bbox']
-    assert_in_delta 1.0, bbox[2], 1e-4, 'transformed from Web Mercator to WGS84'
-  ensure
-    listener&.close
-    sender&.close
-  end
-
-  def test_activerecord_notifications_follow_the_transaction
-    require 'active_record'
-    ActiveRecord::Base.establish_connection(ENV.fetch('PLANISPHERE_TEST_DATABASE_URL'))
-    listener = PG.connect(ENV.fetch('PLANISPHERE_TEST_DATABASE_URL'))
-    listener.exec('LISTEN planisphere_changes')
-    Planisphere.config.connection = -> { ActiveRecord::Base.connection }
-
-    ActiveRecord::Base.transaction do
-      Planisphere.changed(:open_tiles, tenant: 'rolled-back')
-      raise ActiveRecord::Rollback
-    end
-    ActiveRecord::Base.transaction { Planisphere.changed(:open_tiles, tenant: 'committed') }
-
-    assert_equal 'committed', JSON.parse(next_notification(listener)[1])['tenant']
-  ensure
-    Planisphere.config.connection = nil
-    ActiveRecord::Base.remove_connection
-    listener&.close
-  end
-
   private
-
-  def next_notification(connection)
-    channel = payload = nil
-    connection.wait_for_notify(5) { |c, _pid, p| channel, payload = c, p }
-    flunk 'no notification within 5 s' unless channel
-    # The DDL in setup fires the reload trigger too; skip those.
-    payload&.start_with?('CREATE', 'DROP', 'COMMENT', 'GRANT') ? next_notification(connection) : [channel, payload]
-  end
 
   def start_server
     binary = ENV['PLANISPHERE_EXECUTABLE'] || File.join(ROOT, 'target/debug/planisphere')

@@ -6,3 +6,6 @@
 /.bundle/
 Gemfile.lock
 /tmp/
+/test/dummy/log/
+/test/dummy/tmp/
+/gemfiles/*.lock

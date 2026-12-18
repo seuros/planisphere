@@ -18,13 +18,47 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The Ruby jobs drive this binary end to end.
+      - run: cargo build --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: planisphere-debug
+          path: target/debug/planisphere
+          if-no-files-found: error
       - run: cargo clippy --locked --all-targets --features chaos -- -D warnings
       - run: cargo test --locked --features chaos
 
   ruby:
+    needs: rust
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rails: ['8.1', 'edge']
+    name: ruby (Rails ${{ matrix.rails }})
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/rails_${{ matrix.rails }}.gemfile
+      PLANISPHERE_TEST_DATABASE_URL: postgres://planisphere:planisphere@localhost:5432/gis
+    services:
+      postgis:
+        image: ghcr.io/seuros/postgis-with-extensions:18
+        env:
+          POSTGRES_USER: planisphere
+          POSTGRES_PASSWORD: planisphere
+          POSTGRES_DB: gis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U planisphere -d gis"
+          --health-interval 2s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: planisphere-debug
+          path: target/debug
+      - run: chmod +x target/debug/planisphere
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'

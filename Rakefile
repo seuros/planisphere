@@ -8,7 +8,7 @@ require_relative 'lib/planisphere/platforms'
 
 Rake::TestTask.new(:test) do |t|
   t.libs << 'test'
-  t.test_files = FileList['test/**/*_test.rb']
+  t.test_files = FileList['test/**/*_test.rb'].exclude('test/dummy/**/*')
   t.verbose = false
 end
 
