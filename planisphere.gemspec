@@ -18,10 +18,13 @@ Gem::Specification.new do |spec|
   spec.metadata['rubygems_mfa_required'] = 'true'
 
   # The generic `ruby` gem is the stub; platform gems (rake native:gem) add libexec/planisphere.
-  spec.files = Dir['lib/**/*.rb'] + %w[exe/planisphere LICENSE README.md]
+  # sql/ feeds the install generator's migrations.
+  spec.files = Dir['lib/**/*.{rb,rake,tt}', 'sql/*.sql'] + %w[exe/planisphere LICENSE README.md]
   spec.bindir = 'exe'
   spec.executables = ['planisphere']
   spec.require_paths = ['lib']
 
   spec.required_ruby_version = '>= 4.0.0'
+
+  spec.add_dependency 'zeitwerk', '~> 2.7'
 end

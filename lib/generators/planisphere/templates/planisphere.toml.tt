@@ -1,0 +1,17 @@
+# planisphere server settings. Every option: https://github.com/seuros/planisphere/blob/master/docs/configuration.md
+listen = "127.0.0.1:8080"
+
+[database]
+# $PLANISPHERE_DATABASE_URL overrides. With auth on, connect as a role that is not
+# superuser or BYPASSRLS, or row-level security would not apply.
+url = "postgres://localhost/<%= Rails.application.class.module_parent_name.underscore %>_development"
+
+[tiles]
+schemas = ["tiles"]
+
+# Tokens your app signs with Planisphere.token. No issuers: every layer is public.
+[auth]
+audience = "planisphere"
+# [[auth.issuers]]
+# iss = "<%= Rails.application.class.module_parent_name.underscore %>"
+# public_key = "planisphere.pub.pem"   # relative to this file

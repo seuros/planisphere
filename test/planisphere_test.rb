@@ -71,9 +71,11 @@ class PlanisphereTest < Minitest::Test
     assert_includes out, 'no precompiled binary'
   end
 
-  def test_stub_gem_ships_only_ruby_files
+  def test_stub_gem_ships_ruby_and_the_install_sql
     spec = Gem::Specification.load(File.join(ROOT, 'planisphere.gemspec'))
     assert_includes spec.files, 'exe/planisphere'
-    assert_empty spec.files.grep(%r{\A(src|test|dev|sql|libexec)/|Cargo})
+    assert_includes spec.files, 'sql/planisphere-auth.sql'
+    assert_includes spec.files, 'lib/planisphere/tasks/planisphere.rake'
+    assert_empty spec.files.grep(%r{\A(src|test|dev|libexec)/|Cargo})
   end
 end

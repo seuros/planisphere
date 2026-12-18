@@ -1,0 +1,16 @@
+# frozen_string_literal: true
+
+# From planisphere <%= Planisphere::VERSION %>, sql/<%= @script %>.
+class <%= migration_class_name %> < ActiveRecord::Migration<%= migration_version %>
+  def up
+    execute <<~SQL
+<%= indent_sql(@sql) %>
+    SQL
+  end
+
+  def down
+    execute <<~SQL
+<%= indent_sql(@down) %>
+    SQL
+  end
+end
