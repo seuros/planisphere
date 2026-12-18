@@ -61,6 +61,16 @@ module Planisphere
       database.changed(layer, tenant:, bbox:)
     end
 
+    SQL_SCRIPTS = %i[auth changes reload].freeze
+
+    # The gem's sql/planisphere-<name>.sql (:auth, :changes or :reload), as shipped: what the
+    # install migrations run, and what `psql -f` runs without Rails.
+    def sql(name)
+      raise ArgumentError, "unknown script #{name.inspect}; one of #{SQL_SCRIPTS.inspect}" unless SQL_SCRIPTS.include?(name.to_sym)
+
+      File.read(File.expand_path("../sql/planisphere-#{name}.sql", __dir__))
+    end
+
     # A client for the running server at the configured URL.
     def client
       Client.new

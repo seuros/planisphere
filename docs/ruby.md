@@ -14,15 +14,32 @@ bin/rails g planisphere:install
 bin/rails db:migrate
 ```
 
-This writes `config/planisphere.toml` and three migrations:
+This writes `config/planisphere.toml`, adds [fx](https://github.com/teoljungberg/fx) to
+your Gemfile, and creates three migrations. Each one runs a script from the gem's `sql/`
+directory, the same script a database gets without Rails:
 
 - **auth**: `planisphere.tenant()` and friends, for row-level security policies.
 - **changes**: `planisphere.notify_change`, which tells maps to repaint.
 - **reload**: an event trigger that reloads layers when you change a tile function. It
   needs a superuser, so pass `--no-reload` where you don't have one.
 
-Rails can't keep SQL functions in `schema.rb`. To get them into the test database too, set
-`config.active_record.schema_format = :sql`.
+The migrations only go forward. When a planisphere release changes a script, add a
+migration that runs `execute Planisphere.sql(:auth)` again; the scripts are safe to re-run.
+
+fx writes the functions into `schema.rb`, but only for schemas on the search path. Add
+`planisphere`, and the schemas holding your tile and query functions, in
+`config/database.yml`:
+
+```yaml
+schema_search_path: "public,planisphere,tiles"
+```
+
+The reload event trigger stays out of `schema.rb`, so a test database loaded from it doesn't
+reload layers on DDL. Tests don't need that.
+
+On Rails 8.1, `schema.rb` also picks up PostGIS's `spatial_ref_sys` table, and then fails to
+load. [activerecord-postgis](https://github.com/seuros/activerecord-postgis) leaves it out,
+or add `ActiveRecord::SchemaDumper.ignore_tables |= %w[spatial_ref_sys]`.
 
 Run the server next to your app:
 

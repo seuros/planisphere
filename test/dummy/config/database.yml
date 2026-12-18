@@ -3,3 +3,5 @@
 test:
   adapter: postgresql
   url: <%= ENV['PLANISPHERE_TEST_DATABASE_URL'] %>
+  # fx dumps the functions of the schemas on the search path.
+  schema_search_path: "public,planisphere"

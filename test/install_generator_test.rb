@@ -7,28 +7,40 @@ require 'generators/planisphere/install_generator'
 class InstallGeneratorTest < Rails::Generators::TestCase
   tests Planisphere::Generators::InstallGenerator
   destination File.expand_path('../tmp/generator', __dir__)
-  setup :prepare_destination
 
-  def test_writes_the_config_and_three_migrations
+  setup do
+    prepare_destination
+    File.write(File.join(destination_root, 'Gemfile'), "source 'https://rubygems.org'\n")
+  end
+
+  def test_writes_the_config_and_forward_only_migrations
     run_generator
 
     assert_file 'config/planisphere.toml' do |toml|
       assert_includes toml, 'dummy_development'
       assert_includes toml, '# iss = "dummy"'
     end
-    assert_migration 'db/migrate/install_planisphere_auth.rb' do |migration|
-      assert_includes migration, "class InstallPlanisphereAuth < ActiveRecord::Migration[#{ActiveRecord::VERSION::MAJOR}."
-      assert_includes migration, 'CREATE OR REPLACE FUNCTION planisphere.tenant()'
-      assert_includes migration, 'DROP FUNCTION IF EXISTS planisphere.tenant()'
+    { 'auth' => 'Auth', 'changes' => 'Changes', 'reload' => 'Reload' }.each do |script, name|
+      assert_migration "db/migrate/install_planisphere_#{script}.rb" do |migration|
+        assert_includes migration, "class InstallPlanisphere#{name} < ActiveRecord::Migration[#{ActiveRecord::VERSION::MAJOR}."
+        assert_includes migration, "execute Planisphere.sql(:#{script})"
+        refute_includes migration, 'def down'
+      end
     end
-    assert_migration 'db/migrate/install_planisphere_changes.rb', /planisphere\.notify_change\(layer text/
-    assert_migration 'db/migrate/install_planisphere_reload.rb', /CREATE EVENT TRIGGER planisphere_reload/
   end
 
   def test_migrations_are_valid_ruby
     run_generator
     Dir[File.join(destination_root, 'db/migrate/*.rb')].each do |path|
       assert RubyVM::InstructionSequence.compile_file(path), path
+    end
+  end
+
+  def test_adds_fx_to_the_gemfile_once
+    run_generator
+    run_generator
+    assert_file 'Gemfile' do |gemfile|
+      assert_equal 1, gemfile.scan(/^gem ['"]fx['"]/).size
     end
   end
 

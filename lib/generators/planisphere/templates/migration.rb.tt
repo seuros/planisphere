@@ -1,16 +1,9 @@
 # frozen_string_literal: true
 
-# From planisphere <%= Planisphere::VERSION %>, sql/<%= @script %>.
+# Runs sql/planisphere-<%= @name %>.sql from the installed planisphere gem, the same script
+# a database gets without Rails. Safe to run again: a later migration re-applies it.
 class <%= migration_class_name %> < ActiveRecord::Migration<%= migration_version %>
   def up
-    execute <<~SQL
-<%= indent_sql(@sql) %>
-    SQL
-  end
-
-  def down
-    execute <<~SQL
-<%= indent_sql(@down) %>
-    SQL
+    execute Planisphere.sql(:<%= @name %>)
   end
 end

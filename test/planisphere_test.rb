@@ -78,4 +78,8 @@ class PlanisphereTest < Minitest::Test
     assert_includes spec.files, 'lib/planisphere/tasks/planisphere.rake'
     assert_empty spec.files.grep(%r{\A(src|test|dev|libexec)/|Cargo})
   end
+  def test_sql_is_the_shipped_script
+    assert_equal File.read(File.join(ROOT, %q(sql/planisphere-auth.sql))), Planisphere.sql(:auth)
+    assert_raises(ArgumentError) { Planisphere.sql(:nope) }
+  end
 end
