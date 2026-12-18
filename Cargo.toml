@@ -1,6 +1,6 @@
 [package]
 name = "planisphere"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 rust-version = "1.100"
 description = "PostGIS-native map server"
