@@ -197,7 +197,7 @@ pub fn render(format: InfoFormat, layers: &[String], hits: &[Hit]) -> String {
             for layer in layers {
                 writeln!(out, "  <Layer name=\"{}\">", escape(layer)).expect("writing to a String");
                 for hit in of(hits, layer) {
-                    let id = hit.id.map(|id| format!(" id=\"{id}\"")).unwrap_or_default();
+                    let id = hit.id.map_or_default(|id| format!(" id=\"{id}\""));
                     writeln!(out, "    <Feature{id}>").expect("writing to a String");
                     for (key, value) in &hit.properties {
                         writeln!(

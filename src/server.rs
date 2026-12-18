@@ -1,3 +1,4 @@
+use rama::telemetry::tracing;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use breaker_machines::{AsyncCircuitBreaker, CircuitError, Refusal};
 use rama::Layer as _;
 use rama::bytes::Bytes;
 use rama::futures::async_stream::stream_fn;
+use rama::graceful::Scope;
 use rama::http::headers::util::Seconds;
 use rama::http::headers::{
     CacheControl, ContentType, ETag, HeaderMapExt, Host, IfNoneMatch, RetryAfter,
@@ -16,6 +18,7 @@ use rama::http::layer::cors::CorsLayer;
 use rama::http::layer::error_handling::ErrorHandlerLayer;
 use rama::http::layer::timeout::TimeoutLayer;
 use rama::http::layer::trace::TraceLayer;
+use rama::http::server::HttpServer;
 use rama::http::service::web::Router;
 use rama::http::service::web::extract::{Path, Query, State, TypedHeader};
 use rama::http::service::web::response::{DatastarScript, Sse};
@@ -23,10 +26,8 @@ use rama::http::service::web::response::{Headers, Html, IntoResponse, Json};
 use rama::http::sse::datastar::PatchElements;
 use rama::http::sse::server::{KeepAlive, KeepAliveStream};
 use rama::http::{HeaderMap, Response, StatusCode};
-use rama::rt::Executor;
 use rama::tcp::server::TcpListener;
 use rama::utils::str::NonEmptyStr;
-use rama_http_backend::server::HttpServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::encode::IsNull;
@@ -346,21 +347,21 @@ pub async fn serve(
             .into_layer(router),
     );
 
-    let graceful = rama::graceful::Shutdown::default();
+    let scope = Scope::new().with_default_signal().with_grace(SHUTDOWN_GRACE);
+    let cancelled = scope.clone_weak();
     let signal_app = app.clone();
-    graceful.spawn_task_fn(async move |guard| {
-        guard.cancelled().await;
+    tokio::spawn(async move {
+        cancelled.cancelled().await;
         signal_app.shutdown.send_replace(true);
     });
-    crate::reload::spawn(&app, listener, &graceful.guard());
-    let exec = Executor::graceful(graceful.guard());
-    let listener = TcpListener::bind_address(listen, exec.clone())
+    crate::reload::spawn(&app, listener, &scope);
+    let listener = TcpListener::bind_address(listen, scope.clone_weak())
         .await
         .map_err(|e| anyhow::anyhow!("binding {listen}: {e}"))?;
     tracing::info!(%listen, "listening");
-    graceful.spawn_task(listener.serve(HttpServer::auto(exec).service(service)));
+    scope.spawn_task(listener.serve(HttpServer::auto(scope.clone_weak()).service(service)));
 
-    graceful.shutdown_with_limit(SHUTDOWN_GRACE).await?;
+    scope.join_once_cancelled().await?;
     tracing::info!("shut down");
     Ok(())
 }
@@ -587,7 +588,7 @@ pub async fn fetch_tile(
     };
     let bytes: Option<Vec<u8>> =
         row.map(|r| r.try_get(0)).transpose().map_err(DbError::Query)?.flatten();
-    Ok(bytes.map(Bytes::from).unwrap_or_default())
+    Ok(bytes.map_or_default(Bytes::from))
 }
 
 /// A parameter sent as `json` (sqlx's `Json` is always `jsonb`): the tile query object.

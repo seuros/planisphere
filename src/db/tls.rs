@@ -16,6 +16,7 @@
 //! accept any publicly trusted certificate, so prefer `verify-full`. Certificate and key files
 //! are read and checked here, once, so a bad path fails at startup.
 
+use rama::telemetry::tracing;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 

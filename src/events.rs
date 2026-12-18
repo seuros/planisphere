@@ -3,6 +3,7 @@
 //! streams it as SSE to every subscriber allowed to read the layer: for a tenant-scoped
 //! change, only subscribers of that tenant. Clients then refetch that layer's tiles.
 
+use rama::telemetry::tracing;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

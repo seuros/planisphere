@@ -1,25 +1,20 @@
 //! Small HTTP(S) client for JWKS documents, AWS credential endpoints and geocoder
-//! downloads, on rama's own client pieces.
-//!
-//! rama's ready-made client needs its `dns` feature, which builds rama-dns (bindgen,
-//! libclang). Its transport only needs candidate addresses, so the system resolver
-//! (`tokio::net::lookup_host`) supplies them instead: same stack, no extra build deps.
+//! downloads, on rama's own client pieces. Names resolve through the system resolver
+//! (getaddrinfo), so `/etc/hosts` and `localhost` behave as everywhere else on the host.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use rama::Service;
+use rama::dns::client::{DnsConnector, TokioDnsResolver};
 use rama::error::BoxError;
-use rama::extensions::{Extensions, ExtensionsRef as _};
-use rama::futures::StreamExt as _;
-use rama::futures::stream::{self, BoxStream};
+use rama::graceful::WeakScope;
 use rama::http::body::util::BodyExt as _;
+use rama::http::client::{HttpConnectRequestAdapter, HttpConnector};
+use rama::http::layer::version_adapter::RequestVersionAdapter;
 use rama::http::{Body, Method, Request, Response, StatusCode, header};
-use rama::net::client::{AddressCandidates, ConnectorTargetStream, EstablishedClientConnection};
-use rama::rt::Executor;
+use rama::net::client::{ConnectionError, ConnectionErrorKind, EstablishedClientConnection};
 use rama::tcp::client::service::TcpConnector;
 use rama::tls::rustls::client::TlsConnector;
-use rama_http_backend::client::{HttpConnectRequestAdapter, HttpConnector};
 use tokio::io::AsyncWriteExt as _;
 
 /// A JWKS is a few kilobytes; anything near this is not one.
@@ -85,21 +80,17 @@ impl FetchError {
     }
 }
 
-/// A name the system resolver could not resolve; marks the error for [`connection_failure`].
-#[derive(Debug, thiserror::Error)]
-#[error("resolving {host}: {source}")]
-pub struct DnsError {
-    host: String,
-    #[source]
-    source: std::io::Error,
-}
-
 /// A failure to resolve, reach or keep talking to the server, anywhere in `error`'s chain.
 fn connection_failure(error: &(dyn std::error::Error + 'static)) -> bool {
     use std::io::ErrorKind;
     let mut next = Some(error);
     while let Some(error) = next {
-        if error.is::<DnsError>() {
+        if let Some(connection) = error.downcast_ref::<ConnectionError>()
+            && matches!(
+                connection.kind(),
+                ConnectionErrorKind::Unavailable | ConnectionErrorKind::Timeout
+            )
+        {
             return true;
         }
         if let Some(io) = error.downcast_ref::<std::io::Error>()
@@ -173,20 +164,22 @@ async fn send(
     }
     let request = builder.body(Body::empty()).map_err(|e| fail(e.into()))?;
     let uri = request.uri();
-    let host = uri.host().map(|h| h.to_string()).unwrap_or_default();
-    let host = host.trim_matches(['[', ']']).to_owned();
-    let secure = match uri.scheme_str() {
-        Some("https") => true,
-        Some("http") if is_loopback(&host) || is_metadata(&host) => false,
+    let host = uri.host().map_or_default(|h| h.to_string());
+    let host = host.trim_matches(['[', ']']);
+    match uri.scheme_str() {
+        Some("https") => {}
+        Some("http") if is_loopback(host) || is_metadata(host) => {}
         _ => return Err(FetchError::Scheme(url.to_owned())),
-    };
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    request.extensions().insert(ConnectorTargetStream::new(SystemResolver { host, port }));
+    }
 
-    let connector = HttpConnectRequestAdapter::new(HttpConnector::<_, Body>::new(
-        TlsConnector::auto(TcpConnector::new()),
-        Executor::default(),
-    ));
+    let connector =
+        RequestVersionAdapter::new(HttpConnectRequestAdapter::new(HttpConnector::<_, Body>::new(
+            TlsConnector::auto(DnsConnector::with_resolver(
+                TcpConnector::new(),
+                TokioDnsResolver::new(),
+            )),
+            WeakScope::detached(),
+        )));
     let EstablishedClientConnection { input, conn } =
         connector.serve(request).await.map_err(|e| fail(e.into()))?;
     conn.serve(input).await.map_err(fail)
@@ -309,25 +302,6 @@ fn is_metadata(host: &str) -> bool {
             ip == std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
         }
         Err(_) => false,
-    }
-}
-
-/// Candidate addresses from the operating system's resolver, resolved when dialled.
-struct SystemResolver {
-    host: String,
-    port: u16,
-}
-
-impl AddressCandidates for SystemResolver {
-    fn stream<'a>(&'a self, _: &'a Extensions) -> BoxStream<'a, Result<SocketAddr, BoxError>> {
-        stream::once(async move {
-            tokio::net::lookup_host((self.host.as_str(), self.port)).await.map_or_else(
-                |source| vec![Err(BoxError::from(DnsError { host: self.host.clone(), source }))],
-                |addrs| addrs.map(Ok).collect::<Vec<_>>(),
-            )
-        })
-        .flat_map(stream::iter)
-        .boxed()
     }
 }
 

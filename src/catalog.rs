@@ -4,6 +4,7 @@
 //! Requests take one `Arc<Catalog>` snapshot up front, so a reload never mixes generations
 //! inside a request. A failed reload keeps the previous catalog serving.
 
+use rama::telemetry::tracing;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};

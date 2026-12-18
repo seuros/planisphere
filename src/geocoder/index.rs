@@ -80,7 +80,7 @@ impl Properties {
             id: self.id.clone(),
             name: self.name.clone(),
             pbf_url: self.urls.get("pbf")?.clone(),
-            countries: self.alpha2.as_ref().map(Codes::list).unwrap_or_default(),
+            countries: self.alpha2.as_ref().map_or_default(Codes::list),
         })
     }
 }

@@ -15,6 +15,7 @@
 //! logs every pause and resume and records the phase in the worker row's
 //! `metadata->'vitals'`.
 
+use rama::telemetry::tracing;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

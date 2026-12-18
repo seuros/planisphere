@@ -1,5 +1,6 @@
 //! Address storage: schema setup, `COPY` into a staging table, per-country replace.
 
+use rama::telemetry::tracing;
 use sqlx::{PgConnection, Row};
 use tokio::sync::mpsc;
 

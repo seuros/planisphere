@@ -6,6 +6,7 @@
 //! [`IamAuth::attach`] keeps the current token in them: re-checked every minute, a pool never
 //! logs in with a token older than 11 minutes.
 
+use rama::telemetry::tracing;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 

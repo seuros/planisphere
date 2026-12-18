@@ -2,12 +2,13 @@
 //! trigger in `sql/planisphere-reload.sql` (or any `NOTIFY planisphere_reload`). The MCP `reload`
 //! tool calls [`crate::catalog::Live::reload`] directly.
 
+use rama::telemetry::tracing;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono_machines::{Exponential, Retry};
-use rama::graceful::ShutdownGuard;
+use rama::graceful::{Scope, WeakScope};
 use sqlx::postgres::PgListener;
 use tokio::sync::mpsc;
 
@@ -25,10 +26,10 @@ const RECONNECT: Exponential =
         None => panic!("invalid reconnect backoff"),
     };
 
-pub fn spawn(app: &Arc<App>, notify_config: Listener, guard: &ShutdownGuard) {
+pub fn spawn(app: &Arc<App>, notify_config: Listener, scope: &Scope) {
     #[cfg(unix)]
-    guard.spawn_task(sighup(app.clone(), guard.clone()));
-    guard.spawn_task(listen(app.clone(), notify_config, guard.clone()));
+    scope.spawn_task(sighup(app.clone(), scope.clone_weak()));
+    scope.spawn_task(listen(app.clone(), notify_config, scope.clone_weak()));
 }
 
 async fn reload(app: &App, reason: &str) {
@@ -47,7 +48,7 @@ async fn reload(app: &App, reason: &str) {
 }
 
 #[cfg(unix)]
-async fn sighup(app: Arc<App>, guard: ShutdownGuard) {
+async fn sighup(app: Arc<App>, scope: WeakScope) {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hangups = match signal(SignalKind::hangup()) {
         Ok(hangups) => hangups,
@@ -58,7 +59,7 @@ async fn sighup(app: Arc<App>, guard: ShutdownGuard) {
     };
     loop {
         tokio::select! {
-            () = guard.cancelled() => return,
+            () = scope.cancelled() => return,
             received = hangups.recv() => {
                 if received.is_none() { return; }
                 reload(&app, "SIGHUP").await;
@@ -68,11 +69,11 @@ async fn sighup(app: Arc<App>, guard: ShutdownGuard) {
 }
 
 /// Holds one dedicated connection (pooled ones are recycled, which would drop the LISTEN).
-async fn listen(app: Arc<App>, config: Listener, guard: ShutdownGuard) {
+async fn listen(app: Arc<App>, config: Listener, scope: WeakScope) {
     let mut reconnect = Retry::new(RECONNECT.into(), None);
     loop {
         let session = tokio::select! {
-            () = guard.cancelled() => return,
+            () = scope.cancelled() => return,
             session = listen_once(&app, &config, reconnect.failures() > 0) => session,
         };
         app.stats.listener_connected.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -93,7 +94,7 @@ async fn listen(app: Arc<App>, config: Listener, guard: ShutdownGuard) {
             }
         };
         tokio::select! {
-            () = guard.cancelled() => return,
+            () = scope.cancelled() => return,
             () = tokio::time::sleep(delay) => {}
         }
     }

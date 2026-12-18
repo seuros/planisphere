@@ -111,8 +111,8 @@ fn transient_failures_other_than_statuses() {
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
     assert!(FetchError::Request { url: url.clone(), source: reset.into() }.is_transient());
     // Wrapped, as a client stack reports it.
-    let wrapped =
-        DnsError { host: "download.example".into(), source: std::io::Error::other("no such host") };
+    let unresolved = std::io::Error::other("no such host");
+    let wrapped = ConnectionError::transport(unresolved, ConnectionErrorKind::Unavailable);
     assert!(FetchError::Request { url: url.clone(), source: wrapped.into() }.is_transient());
     let other = std::io::Error::from(std::io::ErrorKind::InvalidData);
     assert!(!FetchError::Request { url: url.clone(), source: other.into() }.is_transient());

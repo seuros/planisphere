@@ -89,7 +89,7 @@ impl WmsError {
     }
 
     fn into_response(self, version: Version) -> Response {
-        let code = self.code.map(|c| format!(r#" code="{c}""#)).unwrap_or_default();
+        let code = self.code.map_or_default(|c| format!(r#" code="{c}""#));
         let message = escape(&self.message);
         let (mime, body) = match version {
             Version::V130 => (
@@ -140,7 +140,7 @@ pub async fn handle(
     let version = Version::negotiate(
         params.get("version").or_else(|| params.get("wmtver")).map(String::as_str),
     );
-    let request = params.get("request").map(String::as_str).unwrap_or_default();
+    let request = params.get("request").map_or_default(String::as_str);
     let versioned = params.contains_key("version") || params.contains_key("wmtver");
     let result = if request.eq_ignore_ascii_case("GetCapabilities")
         || request.eq_ignore_ascii_case("capabilities")
@@ -172,7 +172,7 @@ fn get_capabilities(
     version: Version,
     host: Option<&TypedHeader<Host>>,
 ) -> Result<Response, WmsError> {
-    let service = params.get("service").map(String::as_str).unwrap_or_default();
+    let service = params.get("service").map_or_default(String::as_str);
     service.eq_ignore_ascii_case("WMS").ok_or_else(|| WmsError::plain("SERVICE must be WMS"))?;
     let xml = capabilities::document(app, version, &base_url(app, host));
     let mime = match version {

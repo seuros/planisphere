@@ -2,6 +2,7 @@
 //! `fn(z int, x int, y int [, query json|jsonb]) RETURNS bytea`, the same contract Martin and
 //! `pg_tileserv` use. Optional metadata lives in the function `COMMENT` as JSON.
 
+use rama::telemetry::tracing;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

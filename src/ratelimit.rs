@@ -1,5 +1,6 @@
 //! Per-client-IP rate limiting: `throttle-machines` keyed GCRA behind a rama layer.
 
+use rama::telemetry::tracing;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

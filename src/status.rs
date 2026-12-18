@@ -215,11 +215,8 @@ pub fn render(status: &Status) -> String {
     let mut extensions = String::new();
     for e in &status.extensions {
         let version = e.installed.as_deref().or(e.available.as_deref()).unwrap_or("–");
-        let note = e
-            .note
-            .as_deref()
-            .map(|n| format!("<br><small>{}</small>", escape(n)))
-            .unwrap_or_default();
+        let note =
+            e.note.as_deref().map_or_default(|n| format!("<br><small>{}</small>", escape(n)));
         write!(
             extensions,
             r#"<tr class="ext-{state}"><td>{name}</td><td>{state}</td><td>{version}</td><td>{purpose}{note}</td></tr>"#,

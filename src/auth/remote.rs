@@ -7,6 +7,7 @@
 //! a `kid` the set does not have (the issuer rotated). Failed refreshes keep the
 //! last good keys.
 
+use rama::telemetry::tracing;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, Weak};

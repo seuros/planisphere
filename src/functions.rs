@@ -4,6 +4,7 @@
 //! metadata, verified claims in the transaction (so row-level security applies),
 //! `statement_timeout`, and the circuit breaker.
 
+use rama::telemetry::tracing;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

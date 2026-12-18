@@ -31,6 +31,7 @@ mod style;
 mod wms;
 mod worker;
 
+use rama::telemetry::tracing;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -40,9 +41,10 @@ use crate::config::Config;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
+    tracing::subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing::subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
         )
         .init();
 

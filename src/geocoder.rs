@@ -12,6 +12,7 @@ pub mod space;
 pub mod sql;
 pub mod store;
 
+use rama::telemetry::tracing;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

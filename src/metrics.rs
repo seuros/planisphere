@@ -1,5 +1,6 @@
 //! Prometheus text exposition at `/metrics`, rendered from the live counters.
 
+use rama::telemetry::tracing;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};

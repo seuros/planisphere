@@ -26,7 +26,7 @@ pub fn document(app: &App, version: Version, base: &str) -> String {
         .earth_layers()
         .map(|l| l.meta.bounds)
         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-    let root_bounds = union.map(|b| bounds_xml(b, version)).unwrap_or_default();
+    let root_bounds = union.map_or_default(|b| bounds_xml(b, version));
     let map_formats: String = ImageFormat::ALL.iter().fold(String::new(), |mut out, f| {
         write!(out, "<Format>{}</Format>", escape(f.mime())).expect("writing to a String");
         out
@@ -101,8 +101,7 @@ fn layer_xml(out: &mut String, layer: &Layer, version: Version, legend: &str) {
         .meta
         .description
         .as_deref()
-        .map(|d| format!("<Abstract>{}</Abstract>", escape(d)))
-        .unwrap_or_default();
+        .map_or_default(|d| format!("<Abstract>{}</Abstract>", escape(d)));
     let bounds = bounds_xml(layer.meta.bounds, version);
     // Shown from `minzoom` up; overzoomed indefinitely past `maxzoom`.
     let scale = if version == Version::V130 && layer.meta.minzoom > 0 {

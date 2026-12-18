@@ -1,5 +1,5 @@
 # planisphere: multi-stage build on Debian trixie (same base as postgis-with-extensions).
-FROM rust:1.99-trixie AS build
+FROM rust:1.100-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src

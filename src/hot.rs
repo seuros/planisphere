@@ -5,6 +5,7 @@
 //! Recording is on the hottest path, so a contended lock skips the sample rather than
 //! queueing behind it; Space-Saving's guarantees hold over what is sampled.
 
+use rama::telemetry::tracing;
 use std::sync::{Mutex, PoisonError, RwLock};
 
 use probabilistic_machines::HeavyHitters;

@@ -1,5 +1,6 @@
 //! Extract downloads, verified against the `.md5` Geofabrik publishes beside each file.
 
+use rama::telemetry::tracing;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

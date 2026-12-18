@@ -98,7 +98,7 @@ impl Sprite {
         let path = |ext: &str| {
             base.with_file_name(format!(
                 "{}.{ext}",
-                base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                base.file_name().map_or_default(|n| n.to_string_lossy().into_owned())
             ))
         };
         let (index_path, sheet_path) = (path("json"), path("png"));

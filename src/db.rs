@@ -1,3 +1,4 @@
+use rama::telemetry::tracing;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

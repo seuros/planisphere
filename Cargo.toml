@@ -2,11 +2,10 @@
 name = "planisphere"
 version = "0.1.9"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "PostGIS-native map server"
 license = "MIT"
 repository = "https://github.com/seuros/planisphere"
-# The published crate is the server only: no tests, test data, dev tooling or docs.
 include = [
     "/src/**",
     "!/src/**/tests.rs",
@@ -20,57 +19,46 @@ include = [
 ]
 
 [dependencies]
-ab_glyph = "0.2.32"
-anyhow = "1.0.104"
+ab_glyph = "0.2"
+anyhow = "1"
 breaker-machines = { version = ">=0.27", features = ["async"] }
 chrono-machines = ">=0.13"
-color_quant = "2.0.0"
+color_quant = "2"
 geo-types = "0.7"
-jpeg-encoder = "0.7.1"
-jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
-# sqlx's statement-logging levels are `log` filters.
+jpeg-encoder = "0.7"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 log = "0.4"
 mcp-host = { version = ">=0.28.1", features = ["http", "macros"] }
-md-5 = "0.11.0"
-moka = { version = "0.12.16", features = ["future"] }
-mvt-reader = "2.5.0"
-# Pure-Rust OSM PBF reader (protobuf + miniz_oxide) for geocoder extracts.
-osmpbf = "0.3.8"
-png = "0.18.1"
+md-5 = "0.11"
+moka = { version = "0.12", features = ["future"] }
+mvt-reader = "2"
+osmpbf = "0.3"
+png = "0.18"
 probabilistic-machines = ">=0.6"
 rand = "0.10"
-rama = { version = "0.4.0", default-features = false, features = ["std", "http", "http-backend", "tcp", "rustls", "ring", "compression"] }
-# Direct dependency for HttpServer: rama 0.4 re-exports it only under `http-full`,
-# which drags in rama-dns (bindgen, libclang). rama 0.5 fixes the re-export.
-rama-http-backend = "0.4.0"
+rama = { version = "0.5", default-features = false, features = ["std", "http", "http-backend", "dns", "tcp", "rustls", "ring", "compression"] }
 ring = "0.17"
 rogue-machines = { version = ">=0.5", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rustls-native-certs = "0.8.5"
-schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+rustls-native-certs = "0.8"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 shed-machines = ">=0.5"
-# PostgreSQL: rustls on ring with the OS trust store, as for every other TLS client here.
-sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "json"] }
-# The job queue behind `planisphere worker`: the library and its host-vitals admission.
-# Postgres TLS comes from the sqlx features above, so stampeded's own TLS backends stay off.
-stampeded = { version = "0.13", default-features = false, features = ["vitals"] }
-thiserror = "2.0.21"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "json"] }
+stampeded = { version = "0.19", default-features = false, features = ["vitals"] }
+thiserror = "2"
 throttle-machines = { version = ">=0.6", features = ["std"] }
-tiny-skia = "0.12.0"
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal", "fs", "io-util"] }
-toml = "1.1.8"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-usage-rs = "7.0.0"
-# Free space under the geocoder data_dir before a download; stampeded's vitals use the same probe.
-vitals-machines = { version = "0.4", features = ["probe"] }
-xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+tiny-skia = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "io-util"] }
+toml = "1"
+usage-rs = "7"
+vitals-machines = { version = "0.6", features = ["probe"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
-roxmltree = "0.21.1"
-tempfile = "3.27.0"
+roxmltree = "0.21"
+tempfile = "3"
 usage-rs = { version = "7", features = ["test"] }
 
 [lints.rust]
@@ -89,5 +77,4 @@ codegen-units = 1
 strip = true
 
 [features]
-# Fault injection for hardening (rogue-machines). Debug builds only: a release build with it fails.
 chaos = ["dep:rogue-machines"]

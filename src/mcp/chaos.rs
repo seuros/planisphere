@@ -1,5 +1,6 @@
 //! MCP tools arming [`crate::chaos`] experiments, in `chaos` builds only.
 
+use rama::telemetry::tracing;
 use std::sync::Arc;
 use std::time::Duration;
 
