@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.10](https://github.com/seuros/planisphere/compare/planisphere-v0.1.9...planisphere-v0.1.10) (2026-12-18)
+
+
+### Features
+
+* **ruby:** install generator adds activerecord-postgis; the dummy app runs on it ([c447fc6](https://github.com/seuros/planisphere/commit/c447fc60d95c96fb5c12d6fb54776a85244d1369))
+* **ruby:** install migrations run the shipped SQL; fx keeps the functions in schema.rb ([d1af030](https://github.com/seuros/planisphere/commit/d1af03033e6736eacef054510013570b69e9460c))
+* **ruby:** token signing, map repaints, a server client and a Rails install generator ([33f959e](https://github.com/seuros/planisphere/commit/33f959e4215c5ea49b74920c62c3495fafeb8b6a))
+
+
+### Bug Fixes
+
+* **deps:** upgrade to Rust 1.100 and rama 0.5 (h2-negotiated fetches, system resolver via rama-dns) ([a80d84b](https://github.com/seuros/planisphere/commit/a80d84b53f4ca9be066ca962c54e9e2dc59e67d9))
+
 ## [0.1.9](https://github.com/seuros/planisphere/compare/planisphere-v0.1.8...planisphere-v0.1.9) (2026-11-22)
 
 
